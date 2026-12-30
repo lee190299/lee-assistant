@@ -1,0 +1,284 @@
+//! Chạy phiên thật với một máy chủ Gemini giả qua WebSocket và một máy tính giả.
+use async_trait::async_trait;
+use futures_util::{SinkExt, StreamExt};
+use oi_core::{apps::App, platform::*, screen::*, session::*, tools::Toolbox};
+use serde_json::{json, Value};
+use std::{sync::{Arc, Mutex}, time::Duration};
+use tokio::{net::{TcpListener, TcpStream}, sync::mpsc, time::timeout};
+use tokio_tungstenite::{accept_async, tungstenite::Message, WebSocketStream};
+use tokio_util::sync::CancellationToken;
+use url::Url;
+
+#[derive(Default)]
+struct FakeMac { log: Mutex<Vec<String>>, level: Mutex<u8> }
+fn app(n: &str) -> App { App { name: n.into(), path: format!("/Applications/{n}.app").into() } }
+
+#[async_trait]
+impl Platform for FakeMac {
+    fn name(&self) -> &'static str { "macOS" }
+    fn supports(&self, _: Capability) -> bool { true }
+    async fn installed_apps(&self) -> Res<Vec<App>> { Ok(vec![app("Zalo"), app("Notes")]) }
+    async fn running_apps(&self) -> Res<Vec<App>> {
+        Ok(vec![App { name: "Ghi chú".into(), path: "/System/Applications/Notes.app".into() }])
+    }
+    async fn open_app(&self, a: &App) -> Res<()> { self.log.lock().unwrap().push(format!("open {}", a.name)); Ok(()) }
+    async fn quit_app(&self, a: &App) -> Res<bool> { self.log.lock().unwrap().push(format!("quit {}", a.name)); Ok(true) }
+    async fn open_url(&self, u: &Url) -> Res<()> { self.log.lock().unwrap().push(format!("url {u}")); Ok(()) }
+    async fn volume(&self) -> Res<Volume> { Ok(Volume { level: *self.level.lock().unwrap(), muted: false }) }
+    async fn set_volume(&self, l: u8) -> Res<()> { *self.level.lock().unwrap() = l; Ok(()) }
+    async fn set_muted(&self, _: bool) -> Res<()> { Ok(()) }
+}
+
+/// Một cửa sổ Zalo giả. Bấm "e1" (Mẹ) thì ô nhập tin hiện ra.
+struct FakeScreen { log: Mutex<Vec<String>>, front: Mutex<(isize, String)>, chat_open: Mutex<bool> }
+impl Default for FakeScreen {
+    fn default() -> Self { Self { log: Mutex::default(), front: Mutex::new((7, "Zalo".into())), chat_open: Mutex::default() } }
+}
+impl FakeScreen {
+    fn say(&self, s: String) { self.log.lock().unwrap().push(s); }
+    fn log(&self) -> Vec<String> { self.log.lock().unwrap().clone() }
+}
+fn ui(id: &str, role: &str, name: &str) -> UiNode {
+    UiNode { id: id.into(), role: role.into(), name: name.into(), is_enabled: true,
+        rect: Rect { left: 0, top: 0, right: 90, bottom: 30 }, ..Default::default() }
+}
+#[async_trait]
+impl Screen for FakeScreen {
+    fn has_access(&self) -> bool { true }
+    fn request_access(&self) {}
+    async fn front(&self) -> Res<WindowInfo> {
+        let (hwnd, process_name) = self.front.lock().unwrap().clone();
+        Ok(WindowInfo { hwnd, process_name, is_foreground: true, ..Default::default() })
+    }
+    async fn snapshot(&self, _: isize) -> Res<UiSnapshot> {
+        let mut nodes = vec![ui("e1", "item", "Mẹ"), ui("e2", "btn", "Xoá trò chuyện"), ui("e3", "edit", "Mật khẩu")];
+        nodes[2].is_protected = true;
+        if *self.chat_open.lock().unwrap() { nodes.push(ui("e4", "edit", "Nhập @, tin nhắn tới Mẹ")); nodes.push(ui("e5", "btn", "Gửi")); }
+        Ok(UiSnapshot { window: self.front().await?, nodes, ..Default::default() })
+    }
+    async fn verify(&self, n: &UiNode) -> Res<TargetVerification> { Ok(TargetVerification::Matched { center: n.center() }) }
+    async fn press(&self, _: isize, n: &UiNode) -> Res<()> {
+        self.say(format!("press {}", n.name)); *self.chat_open.lock().unwrap() = true; Ok(())
+    }
+    async fn focus(&self, _: isize, n: &UiNode) -> Res<()> { self.say(format!("focus {}", n.id)); Ok(()) }
+    async fn focused(&self) -> Res<Option<UiNode>> { Ok(None) }
+    async fn insert_text(&self, _: isize, t: &str, _: bool) -> Res<()> { self.say(format!("type {t}")); Ok(()) }
+    async fn keys(&self, _: isize, k: &str) -> Res<()> { self.say(format!("keys {k}")); Ok(()) }
+    async fn scroll(&self, _: isize, _: (i32, i32), d: &str, n: i32) -> Res<()> { self.say(format!("scroll {d} {n}")); Ok(()) }
+    async fn switch_tab(&self, _: isize, _: &str) -> Res<Option<String>> { Ok(None) }
+}
+
+struct Rig {
+    screen: Arc<FakeScreen>,
+    mac: Arc<FakeMac>, listener: TcpListener, events: mpsc::UnboundedReceiver<UiEvent>,
+    input: mpsc::Sender<Input>, confirms: Arc<Confirmations>, stop: CancellationToken,
+}
+type Server = WebSocketStream<TcpStream>;
+
+async fn rig(idle_ms: u64, confirm_ms: u64) -> Rig {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mac = Arc::new(FakeMac::default());
+    let screen = Arc::new(FakeScreen::default());
+    let (etx, events) = mpsc::unbounded_channel();
+    let (input, irx) = mpsc::channel(64);
+    let confirms = Arc::new(Confirmations::default());
+    let stop = CancellationToken::new();
+    let cfg = SessionConfig {
+        endpoint: format!("ws://{}/live", listener.local_addr().unwrap()), api_key: "k".into(),
+        model: "test".into(), now: "nay".into(),
+        idle_after: Duration::from_millis(idle_ms), confirm_within: Duration::from_millis(confirm_ms),
+    };
+    tokio::spawn(run(cfg, Toolbox::new(mac.clone(), screen.clone()), Arc::new(move |e| { let _ = etx.send(e); }), irx, confirms.clone(), stop.clone()));
+    Rig { screen, mac, listener, events, input, confirms, stop }
+}
+impl Rig {
+    async fn accept(&self) -> (Server, Value) {
+        let (tcp, _) = self.listener.accept().await.unwrap();
+        let mut ws = accept_async(tcp).await.unwrap();
+        let setup = recv(&mut ws).await;
+        push(&mut ws, json!({"setupComplete": {}})).await;
+        (ws, setup)
+    }
+    async fn until(&mut self, f: impl Fn(&UiEvent) -> bool) -> UiEvent {
+        timeout(Duration::from_secs(5), async {
+            loop { let e = self.events.recv().await.unwrap(); if f(&e) { return e; } }
+        }).await.expect("không thấy sự kiện")
+    }
+    fn log(&self) -> Vec<String> { self.mac.log.lock().unwrap().clone() }
+}
+async fn push(ws: &mut Server, v: Value) { ws.send(Message::binary(v.to_string().into_bytes())).await.unwrap(); }
+async fn recv(ws: &mut Server) -> Value {
+    let m = timeout(Duration::from_secs(5), ws.next()).await.unwrap().unwrap().unwrap();
+    serde_json::from_str(m.to_text().unwrap()).unwrap()
+}
+async fn call(ws: &mut Server, id: &str, name: &str, args: Value) {
+    push(ws, json!({"toolCall": {"functionCalls": [{"id": id, "name": name, "args": args}]}})).await;
+}
+fn response(v: &Value) -> &Value { &v["toolResponse"]["functionResponses"][0] }
+
+#[tokio::test]
+async fn opens_an_app_and_reports_back() {
+    let mut r = rig(5000, 1000).await;
+    r.input.send(Input::Audio("AAAA".into())).await.unwrap(); // nói trước khi kết nối xong
+    let (mut ws, setup) = r.accept().await;
+    assert_eq!(setup["setup"]["generationConfig"]["responseModalities"][0], "AUDIO");
+    assert_eq!(setup["setup"]["tools"][0]["functionDeclarations"].as_array().unwrap().len(), 14);
+    assert_eq!(recv(&mut ws).await["realtimeInput"]["audio"]["data"], "AAAA");
+    call(&mut ws, "c1", "open_app", json!({"name": "da lo"})).await;
+    assert_eq!(response(&recv(&mut ws).await)["response"]["ok"], false);
+    call(&mut ws, "c2", "open_app", json!({"name": "zalo"})).await;
+    let reply = recv(&mut ws).await;
+    assert_eq!(response(&reply)["id"], "c2");
+    assert_eq!(response(&reply)["response"]["ok"], true);
+    assert_eq!(r.log(), ["open Zalo"]);
+    push(&mut ws, json!({"serverContent": {"interrupted": true, "modelTurn": {"parts": [{"inlineData": {"data": "BBBB"}}]}}})).await;
+    r.until(|e| *e == UiEvent::Interrupted).await;
+    r.until(|e| matches!(e, UiEvent::Audio { .. })).await;
+    r.stop.cancel();
+    assert_eq!(r.until(|e| matches!(e, UiEvent::Ended { .. })).await, UiEvent::Ended { reason: None, error: false });
+}
+
+#[tokio::test]
+async fn quitting_waits_for_a_click() {
+    let mut r = rig(5000, 5000).await;
+    let (mut ws, _) = r.accept().await;
+    for (allow, id) in [(false, "a"), (true, "b")] {
+        call(&mut ws, id, "quit_app", json!({"name": "Notes"})).await;
+        let UiEvent::Confirm { id: ask, label } = r.until(|e| matches!(e, UiEvent::Confirm { .. })).await else { unreachable!() };
+        assert_eq!(label, "Thoát Notes");
+        assert!(r.log().is_empty());
+        r.confirms.answer(ask, allow);
+        assert_eq!(response(&recv(&mut ws).await)["response"]["ok"], allow);
+    }
+    assert_eq!(r.log(), ["quit Notes"]);
+}
+
+#[tokio::test]
+async fn silence_and_stop_both_mean_no() {
+    let r = rig(5000, 50).await;
+    let (mut ws, _) = r.accept().await;
+    call(&mut ws, "a", "quit_app", json!({"name": "ghi chú"})).await;
+    assert_eq!(response(&recv(&mut ws).await)["response"]["ok"], false);
+    assert!(r.log().is_empty());
+
+    let mut r = rig(5000, 5000).await;
+    let (mut ws, _) = r.accept().await;
+    call(&mut ws, "a", "quit_app", json!({"name": "ghi chú"})).await;
+    let UiEvent::Confirm { id, .. } = r.until(|e| matches!(e, UiEvent::Confirm { .. })).await else { unreachable!() };
+    r.stop.cancel();
+    r.until(|e| matches!(e, UiEvent::Ended { .. })).await;
+    r.confirms.answer(id, true); // bấm muộn sau khi đã dừng
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(r.log().is_empty());
+}
+
+#[tokio::test]
+async fn resumes_after_go_away_and_sleeps_when_idle() {
+    let mut r = rig(200, 1000).await;
+    let (mut ws, _) = r.accept().await;
+    push(&mut ws, json!({"sessionResumptionUpdate": {"newHandle": "h1", "resumable": true}})).await;
+    push(&mut ws, json!({"goAway": {"timeLeft": "5s"}})).await;
+    let (_ws, setup) = r.accept().await;
+    assert_eq!(setup["setup"]["sessionResumption"]["handle"], "h1");
+    let end = r.until(|e| matches!(e, UiEvent::Ended { .. })).await;
+    assert!(matches!(end, UiEvent::Ended { reason: Some(_), error: false }));
+}
+
+#[tokio::test]
+async fn tools_are_bounded() {
+    let mac = Arc::new(FakeMac::default());
+    let t = Toolbox::new(mac.clone(), Arc::new(FakeScreen::default()));
+    for bad in ["file:///etc/passwd", "javascript://x", "ssh://a"] {
+        assert!(t.plan("open_url", &json!({"url": bad})).await.is_err(), "{bad}");
+    }
+    assert!(t.plan("rm", &json!({})).await.is_err());
+    *mac.level.lock().unwrap() = 95;
+    let a = t.plan("set_volume", &json!({"change": 20})).await.unwrap();
+    assert_eq!(t.perform(&a.action).await.unwrap(), "Âm lượng hiện là 100%");
+    for (site, q) in [("youtube", "search_query=nh"), ("maps", "api=1&query=nh")] {
+        let a = t.plan("search_web", &json!({"query": "nhạc & thơ", "site": site})).await.unwrap();
+        t.perform(&a.action).await.unwrap();
+        let last = mac.log.lock().unwrap().last().unwrap().clone();
+        assert!(last.contains(q) && last.contains("%26"), "{last}");
+    }
+}
+
+fn message(v: &Value) -> &str { response(v)["response"]["message"].as_str().unwrap() }
+
+#[tokio::test]
+async fn sends_a_message_only_after_showing_it() {
+    let mut r = rig(9000, 5000).await;
+    let (mut ws, _) = r.accept().await;
+    // Hai lệnh trong một lượt phải chạy đúng thứ tự.
+    push(&mut ws, json!({"toolCall": {"functionCalls": [
+        {"id": "1", "name": "read_screen", "args": {}},
+        {"id": "2", "name": "click", "args": {"id": "e1", "name": "Mẹ"}}]}})).await;
+    assert!(message(&recv(&mut ws).await).contains("e1 item \"Mẹ\""));
+    assert!(message(&recv(&mut ws).await).contains("e4 edit"));
+
+    for (allow, id) in [(false, "3"), (true, "4")] {
+        call(&mut ws, id, "type_text", json!({"id": "e4", "text": "Tối nay con về", "press_enter": true})).await;
+        let UiEvent::Confirm { id: ask, label } = r.until(|e| matches!(e, UiEvent::Confirm { .. })).await else { unreachable!() };
+        assert_eq!(label, "Nhập “Tối nay con về” rồi nhấn Enter trong Zalo");
+        assert_eq!(r.screen.log(), ["press Mẹ"]);
+        r.confirms.answer(ask, allow);
+        assert_eq!(response(&recv(&mut ws).await)["response"]["ok"], allow);
+    }
+    assert_eq!(r.screen.log(), ["press Mẹ", "focus e4", "type Tối nay con về", "keys enter"]);
+}
+
+#[tokio::test]
+async fn refuses_guesses_passwords_and_moved_windows() {
+    let mut r = rig(9000, 5000).await;
+    let (mut ws, _) = r.accept().await;
+    let mut n = 0;
+    let mut refused = |name: &'static str, args: Value| { n += 1; (n.to_string(), name, args) };
+    let before = refused("click", json!({"id": "e1", "name": "Mẹ"})); // chưa đọc màn hình
+    call(&mut ws, &before.0, before.1, before.2).await;
+    assert_eq!(response(&recv(&mut ws).await)["response"]["ok"], false);
+    call(&mut ws, "look", "read_screen", json!({})).await;
+    recv(&mut ws).await;
+    for (id, name, args) in [
+        refused("click", json!({"id": "e9", "name": "Mẹ"})),
+        refused("click", json!({"id": "e1", "name": "Bố"})),
+        refused("type_text", json!({"id": "e3", "text": "x"})),
+        refused("wait_for", json!({"text": "không có", "seconds": 1})),
+    ] {
+        call(&mut ws, &id, name, args).await;
+        assert_eq!(response(&recv(&mut ws).await)["response"]["ok"], false);
+    }
+    // Duyệt xong nhưng người dùng đã chuyển cửa sổ: không bấm.
+    call(&mut ws, "del", "click", json!({"id": "e2", "name": "Xoá trò chuyện"})).await;
+    let UiEvent::Confirm { id, label } = r.until(|e| matches!(e, UiEvent::Confirm { .. })).await else { unreachable!() };
+    assert_eq!(label, "Bấm “Xoá trò chuyện” trong Zalo");
+    *r.screen.front.lock().unwrap() = (8, "Notes".into());
+    r.confirms.answer(id, true);
+    assert_eq!(response(&recv(&mut ws).await)["response"]["ok"], false);
+    *r.screen.front.lock().unwrap() = (9, "1Password".into());
+    call(&mut ws, "pw", "read_screen", json!({})).await;
+    assert!(message(&recv(&mut ws).await).contains("mật khẩu"));
+    assert!(r.screen.log().is_empty());
+}
+
+#[tokio::test]
+async fn saying_stop_cancels_without_the_model() {
+    let mut r = rig(9000, 5000).await;
+    let (mut ws, _) = r.accept().await;
+    push(&mut ws, json!({"toolCall": {"functionCalls": [
+        {"id": "1", "name": "quit_app", "args": {"name": "ghi chú"}},
+        {"id": "2", "name": "press_keys", "args": {"keys": "escape"}}]}})).await;
+    r.until(|e| matches!(e, UiEvent::Confirm { .. })).await;
+    push(&mut ws, json!({"serverContent": {"inputTranscription": {"text": "Dừng"}}})).await;
+    push(&mut ws, json!({"serverContent": {"inputTranscription": {"text": " lại!"}}})).await;
+    for _ in 0..2 {
+        let reply = recv(&mut ws).await;
+        assert_eq!(response(&reply)["response"]["ok"], false);
+        assert_ne!(response(&reply)["name"], "stopped");
+    }
+    assert!(r.log().is_empty() && r.screen.log().is_empty());
+    // Sau khi dừng vẫn làm việc mới được, và "dừng nhạc" không phải lệnh dừng.
+    push(&mut ws, json!({"serverContent": {"turnComplete": true}})).await;
+    call(&mut ws, "3", "press_keys", json!({"keys": "escape"})).await;
+    push(&mut ws, json!({"serverContent": {"inputTranscription": {"text": "dừng nhạc lại"}}})).await;
+    assert_eq!(response(&recv(&mut ws).await)["response"]["ok"], true);
+}

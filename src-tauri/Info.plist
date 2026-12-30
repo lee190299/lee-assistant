@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Ơi cần micro để nghe lệnh khi bạn bật nghe.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Ơi cần quyền này để thoát ứng dụng khi bạn đồng ý.</string>
+</dict>
+</plist>

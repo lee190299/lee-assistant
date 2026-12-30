@@ -1,0 +1,63 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f3f6f5, #111816);
+  --surface: light-dark(#ffffff, #1b2522);
+  --text: light-dark(#15211d, #e8efec);
+  --muted: light-dark(#5a6b65, #9aaba5);
+  --line: light-dark(#d5dedb, #2c3a35);
+  --accent: light-dark(#08745a, #4cc9a4);
+  --on-accent: light-dark(#ffffff, #06231b);
+  --danger: light-dark(#b3261e, #ff9a8f);
+  font: 15px/1.5 -apple-system, "Segoe UI", system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); }
+main { height: 100vh; display: flex; flex-direction: column; gap: 12px; padding: 14px 16px 16px; }
+header { display: flex; justify-content: space-between; align-items: center; }
+h1 { font-size: 20px; margin: 0; }
+p { margin: 0; }
+small { display: block; color: var(--muted); font-size: 13px; font-weight: 400; }
+button, input, select { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 7px 12px; }
+button { cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+button.quiet { background: none; border-color: transparent; color: var(--muted); padding-inline: 6px; }
+button.danger { color: var(--danger); align-self: start; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.log { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+.examples { margin: auto 0; display: flex; flex-direction: column; align-items: start; gap: 8px; color: var(--muted); }
+.examples button { color: var(--text); text-align: left; }
+.user { align-self: end; max-width: 85%; background: var(--accent); color: var(--on-accent); padding: 7px 12px; border-radius: 12px 12px 3px 12px; }
+.assistant { max-width: 92%; }
+.user, .assistant, .tool { overflow-wrap: anywhere; }
+.tool { display: flex; gap: 8px; color: var(--muted); font-size: 14px; }
+.tool.ok > :first-child { color: var(--accent); }
+.tool.failed > :first-child { color: var(--danger); }
+.notice { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font-size: 14px; }
+.notice.error { color: var(--danger); }
+.confirm { background: var(--surface); border: 1px solid var(--accent); border-radius: 12px; padding: 12px; display: grid; gap: 4px; }
+.confirm span { color: var(--muted); font-size: 14px; }
+.confirm div { display: flex; justify-content: end; gap: 8px; margin-top: 6px; }
+
+footer { display: grid; grid-template-columns: auto 1fr; gap: 12px; align-items: center; }
+footer form { grid-column: 1 / -1; display: flex; gap: 8px; }
+footer input { flex: 1; min-width: 0; }
+.orb { width: 64px; height: 64px; border-radius: 50%; padding: 0; display: flex; align-items: center; justify-content: center; gap: 4px; background: var(--accent); border: 0; }
+.orb i { width: 4px; height: 8px; border-radius: 2px; background: var(--on-accent); transition: height .09s linear; }
+.orb.listening i { height: calc(8px + var(--level) * 22px); }
+.orb.listening i:nth-child(odd) { height: calc(8px + var(--level) * 12px); }
+.orb.connecting { opacity: .65; }
+.orb.speaking i { height: 26px; transform: scaleY(.4); animation: talk .7s ease-in-out infinite alternate; }
+.orb.speaking i:nth-child(even) { animation-delay: -.35s; }
+@keyframes talk { to { transform: scaleY(1); } }
+@media (prefers-reduced-motion: reduce) { .orb i { animation: none !important; transition: none; } }
+
+.settings { overflow-y: auto; }
+.settings form { display: flex; flex-direction: column; gap: 16px; }
+.settings label { display: grid; gap: 5px; font-weight: 600; }
+.settings label.check { display: flex; gap: 10px; align-items: start; }
+.check input { margin-top: 4px; accent-color: var(--accent); }
+.privacy { color: var(--muted); font-size: 13px; margin-top: auto; }
+.notice button { display: block; margin-top: 8px; }
+.confirm strong { overflow-wrap: anywhere; max-height: 30vh; overflow-y: auto; }
