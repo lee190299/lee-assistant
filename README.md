@@ -1,7 +1,7 @@
-# Ơi: trợ lý giọng nói tiếng Việt
+# Lee: trợ lý giọng nói tiếng Việt
 
-Bản 0.3: nói một câu, Ơi mở app, đọc các nút trên cửa sổ, rồi bấm, gõ, cuộn, chờ và trả lời bằng giọng.
-Với game và app tự vẽ giao diện, Ơi nhìn ảnh cửa sổ rồi tự thao tác.
+Bản 0.3: nói một câu, Lee mở app, đọc các nút trên cửa sổ, rồi bấm, gõ, cuộn, chờ và trả lời bằng giọng.
+Với game và app tự vẽ giao diện, Lee nhìn ảnh cửa sổ rồi tự thao tác.
 macOS là nền tảng chính. Mã cho Windows đã có nhưng chưa chạy thử trên máy Windows.
 
 ## Chạy trên Mac (macOS 14 trở lên)
@@ -20,10 +20,10 @@ npm install
 npm run mac
 ```
 
-Lệnh này build, chép `Oi.app` vào Applications rồi mở lên. Lần đầu:
+Lệnh này build, chép `Lee.app` vào Applications rồi mở lên. Lần đầu:
 
 1. Dán API key Gemini vào màn hình Cài đặt (tạo tại aistudio.google.com).
-2. Cũng ở Cài đặt, cấp hai quyền rồi bấm "Mở lại Ơi":
+2. Cũng ở Cài đặt, cấp hai quyền rồi bấm "Mở lại Lee":
    - **Trợ năng**: để bấm, gõ, cuộn trong app khác.
    - **Ghi màn hình**: để nhìn và tự chơi game.
 3. Bấm nút tròn hoặc ⌥⇧Space, cho phép dùng Micro.
@@ -42,7 +42,7 @@ Khi sửa code: `npm run tauri dev` (quyền lúc này tính cho Terminal). Ki�
 
 Nói “dừng lại” để bỏ việc đang làm. Dừng hẳn bằng ⌥⇧Space, Esc, nút tròn, hoặc đóng cửa sổ. App cũng tự ngắt mic sau 60 giây im lặng.
 
-## Khi nào Ơi hỏi trước
+## Khi nào Lee hỏi trước
 
 - Nút gửi, xoá, mua, thanh toán, chuyển tiền, đăng, xác nhận, gọi... (tiếng Việt và tiếng Anh), và nút không có tên.
 - Phím Enter ở mọi nơi trừ ô tìm kiếm và thanh địa chỉ, vì Enter có thể gửi tin hoặc chạy lệnh.
@@ -52,7 +52,7 @@ Nói “dừng lại” để bỏ việc đang làm. Dừng hẳn bằng ⌥⇧
 
 ## Tự chơi game
 
-Mở sẵn game rồi nói, ví dụ "tự chơi ván này, dồn ô lớn vào góc". Ơi hỏi một lần, thu nhỏ vào góc, rồi lặp: chụp cửa sổ,
+Mở sẵn game rồi nói, ví dụ "tự chơi ván này, dồn ô lớn vào góc". Lee hỏi một lần, thu nhỏ vào góc, rồi lặp: chụp cửa sổ,
 hỏi model nhìn ảnh, thao tác. Nói "dừng chơi" hoặc bấm ⌥⇧Space để dừng.
 
 - Mỗi nước mất khoảng một đến vài giây, nên hợp với 2048, cờ, xếp bài, câu đố, game bấm chọn. Game bắn súng, đua xe thì không kịp.
@@ -66,7 +66,7 @@ hỏi model nhìn ảnh, thao tác. Nói "dừng chơi" hoặc bấm ⌥⇧Space
 printf 'sleep 3\nread_screen\n' | cargo run -p oi-core --example try_tools
 ```
 
-Trong 3 giây hãy chuyển sang cửa sổ cần thử. Cách này cho biết Ơi "nhìn thấy" gì (Terminal cần quyền Trợ năng).
+Trong 3 giây hãy chuyển sang cửa sổ cần thử. Cách này cho biết Lee "nhìn thấy" gì (Terminal cần quyền Trợ năng).
 
 ## Cấu trúc
 

@@ -94,7 +94,7 @@ fn request_access(state: State<AppState>, kind: &str) {
 }
 
 /// Sau khi build lại, macOS vẫn hiện công tắc bật nhưng quyền thật thuộc về bản cũ.
-/// Xoá mục cũ của riêng Ơi rồi xin lại.
+/// Xoá mục cũ của riêng Lee rồi xin lại.
 #[tauri::command]
 async fn reset_access(state: State<'_, AppState>, kind: String) -> Result<(), String> {
     #[cfg(target_os = "macos")]
@@ -104,7 +104,7 @@ async fn reset_access(state: State<'_, AppState>, kind: String) -> Result<(), St
             std::process::Command::new("/usr/bin/tccutil").args(["reset", service, "vn.oi.assistant"]).status()
         }).await.map_err(|e| e.to_string())?.is_ok_and(|s| s.success());
         if !ok {
-            return Err("Không đặt lại được quyền. Hãy xoá Oi khỏi danh sách bằng nút trừ rồi thêm lại".into());
+            return Err("Không đặt lại được quyền. Hãy xoá Lee khỏi danh sách bằng nút trừ rồi thêm lại".into());
         }
     }
     request_access(state, &kind);
@@ -236,11 +236,11 @@ fn main() {
             let ok = app.global_shortcut().register(HOTKEY).is_ok();
             *app.state::<AppState>().hotkey_ok.lock().unwrap() = ok;
 
-            let open = MenuItem::with_id(app, "open", "Mở Ơi", true, None::<&str>)?;
+            let open = MenuItem::with_id(app, "open", "Mở Lee", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Thoát", true, None::<&str>)?;
             TrayIconBuilder::new()
                 .icon_templated(tauri::include_image!("icons/tray.png"))
-                .tooltip("Ơi")
+                .tooltip("Lee")
                 .menu(&Menu::with_items(app, &[&open, &quit])?)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => show(app),
@@ -260,7 +260,7 @@ fn main() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("không khởi động được Ơi")
+        .expect("không khởi động được Lee")
         .run(|_app, _event| {
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = _event {

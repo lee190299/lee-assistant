@@ -109,7 +109,7 @@ export class Audio {
 
 export function micError(error: unknown): string {
   const name = error instanceof DOMException ? error.name : "";
-  if (name === "NotAllowedError") return "Chưa có quyền micro. Mở Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Micro, rồi bật Oi.";
+  if (name === "NotAllowedError") return "Chưa có quyền micro. Mở Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Micro, rồi bật Lee.";
   if (name === "NotFoundError") return "Không tìm thấy micro. Mac mini cần cắm micro ngoài hoặc tai nghe.";
   return `Không mở được micro: ${error instanceof Error ? error.message : String(error)}`;
 }

@@ -3,8 +3,8 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Ơi cần micro để nghe lệnh khi bạn bật nghe.</string>
+  <string>Lee cần micro để nghe lệnh khi bạn bật nghe.</string>
   <key>NSAppleEventsUsageDescription</key>
-  <string>Ơi cần quyền này để thoát ứng dụng khi bạn đồng ý.</string>
+  <string>Lee cần quyền này để thoát ứng dụng khi bạn đồng ý.</string>
 </dict>
 </plist>

@@ -15,7 +15,7 @@ pub trait Screen: Send + Sync {
     /// Hệ điều hành đã cho phép đọc và điều khiển ứng dụng khác chưa.
     fn has_access(&self) -> bool;
     fn request_access(&self);
-    /// Cửa sổ trên cùng không phải của Ơi.
+    /// Cửa sổ trên cùng không phải của Lee.
     async fn front(&self) -> Res<WindowInfo>;
     async fn snapshot(&self, window: isize) -> Res<UiSnapshot>;
     async fn verify(&self, node: &UiNode) -> Res<TargetVerification>;
@@ -36,13 +36,13 @@ pub trait Screen: Send + Sync {
     async fn hold(&self, window: isize, key: &str, time: Duration) -> Res<()>;
     async fn click_at(&self, window: isize, at: (i32, i32), double: bool) -> Res<()>;
     async fn drag(&self, window: isize, from: (i32, i32), to: (i32, i32)) -> Res<()>;
-    /// Thu nhỏ cửa sổ Ơi vào góc khi cần nhìn rõ cả màn hình.
+    /// Thu nhỏ cửa sổ Lee vào góc khi cần nhìn rõ cả màn hình.
     fn compact(&self, _on: bool) {}
 }
 
-/// Việc mà lõi cần cửa sổ Ơi làm giúp.
+/// Việc mà lõi cần cửa sổ Lee làm giúp.
 pub trait Shell: Send + Sync {
-    /// Cho cú bấm và cuộn xuyên qua cửa sổ Ơi, vốn luôn nằm trên cùng.
+    /// Cho cú bấm và cuộn xuyên qua cửa sổ Lee, vốn luôn nằm trên cùng.
     fn passthrough(&self, on: bool);
     fn compact(&self, on: bool);
 }
@@ -72,8 +72,9 @@ impl Drop for Passthrough {
 }
 
 pub fn is_own_window(w: &WindowInfo) -> bool {
+    // Không xét tiêu đề: cửa sổ chat với một người tên Lee không phải là app này.
     let process = w.process_name.to_lowercase();
-    matches!(process.trim_end_matches(".exe"), "oi" | "ơi") || w.title == "Ơi"
+    matches!(process.trim_end_matches(".exe"), "lee" | "oi")
 }
 
 pub fn copy_text(new: &str) -> Res<()> {
@@ -93,7 +94,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Sen
 pub struct Desktop {
     engine: OnceLock<Result<UiaEngine, String>>,
     shell: Option<Arc<dyn Shell>>,
-    /// Cửa sổ dùng gần nhất không phải của Ơi.
+    /// Cửa sổ dùng gần nhất không phải của Lee.
     last_front: Arc<AtomicIsize>,
 }
 
@@ -104,7 +105,7 @@ impl Desktop {
 
     pub fn new(shell: Arc<dyn Shell>) -> Self {
         let desktop = Self { shell: Some(shell), ..Default::default() };
-        // Khi người dùng bấm vào Ơi, hệ điều hành không còn cho biết trước đó họ đang ở đâu.
+        // Khi người dùng bấm vào Lee, hệ điều hành không còn cho biết trước đó họ đang ở đâu.
         #[cfg(not(target_os = "linux"))]
         {
             let last = Arc::downgrade(&desktop.last_front);
@@ -119,13 +120,13 @@ impl Desktop {
         desktop
     }
 
-    /// Gọi ngay trước khi cửa sổ Ơi hiện lên.
+    /// Gọi ngay trước khi cửa sổ Lee hiện lên.
     pub fn remember_front(&self) {
         #[cfg(not(target_os = "linux"))]
         note_front(&self.last_front);
     }
 
-    /// Phím gõ phải tới đúng ứng dụng, tuyệt đối không rơi vào hộp xác nhận của Ơi.
+    /// Phím gõ phải tới đúng ứng dụng, tuyệt đối không rơi vào hộp xác nhận của Lee.
     /// So theo ứng dụng vì chính nó có thể vừa mở thêm hộp thoại lên trước.
     async fn bring_forward(&self, window: isize) -> Res<()> {
         let engine = self.engine()?;

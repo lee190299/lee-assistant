@@ -70,13 +70,13 @@ export function Settings({ info, onClose, onSaved }: { info: Info; onClose: () =
         </label>
         <label className="check">
           <input type="checkbox" checked={settings.halfDuplex} onChange={(e) => setSettings({ ...settings, halfDuplex: e.target.checked })} />
-          <span>Tắt mic khi Ơi đang nói<small>Bật nếu dùng loa ngoài và Ơi tự nghe thấy chính nó. Khi bật, bạn không chen ngang bằng giọng được.</small></span>
+          <span>Tắt mic khi Lee đang nói<small>Bật nếu dùng loa ngoài và Lee tự nghe thấy chính nó. Khi bật, bạn không chen ngang bằng giọng được.</small></span>
         </label>
         {error && <p className="notice error" role="alert">{error}</p>}
         <button className="primary" disabled={!info.hasKey && !key.trim()}>Lưu</button>
       </form>
       <Access info={info} onChanged={onSaved} onError={setError} />
-      <p className="privacy">Khi bạn bật nghe, giọng nói và chữ trong cửa sổ Ơi đang thao tác được gửi tới Google để xử lý. Khi chơi game, ảnh của cửa sổ đó cũng được gửi. Ô mật khẩu và app quản lý mật khẩu không bao giờ được đọc. Khi đã dừng, mic tắt hẳn.</p>
+      <p className="privacy">Khi bạn bật nghe, giọng nói và chữ trong cửa sổ Lee đang thao tác được gửi tới Google để xử lý. Khi chơi game, ảnh của cửa sổ đó cũng được gửi. Ô mật khẩu và app quản lý mật khẩu không bao giờ được đọc. Khi đã dừng, mic tắt hẳn.</p>
     </main>
   );
 }
@@ -104,7 +104,7 @@ function Access({ info, onChanged, onError }: { info: Info; onChanged: () => Pro
         </div>
       ))}
       {(!info.screenAccess || !info.sightAccess) && (
-        <button type="button" onClick={() => void invoke("restart")}>Mở lại Ơi sau khi bật quyền</button>
+        <button type="button" onClick={() => void invoke("restart")}>Mở lại Lee sau khi bật quyền</button>
       )}
     </section>
   );

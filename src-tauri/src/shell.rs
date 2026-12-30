@@ -1,4 +1,4 @@
-//! Cửa sổ Ơi nhường chỗ khi trợ lý thao tác trên ứng dụng khác.
+//! Cửa sổ Lee nhường chỗ khi trợ lý thao tác trên ứng dụng khác.
 use oi_core::screen::Shell;
 use std::sync::Mutex;
 use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};

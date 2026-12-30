@@ -67,7 +67,7 @@ export function App() {
 
   const copyLog = () => {
     const lines = a.items.map((i) => (i.kind === "tool" ? `[${i.state}] ${i.label}${i.message ? ` → ${i.message}` : ""}` : `${i.kind}: ${i.text}`));
-    const head = info && `Ơi ${info.version}, ${info.platform}, Trợ năng: ${info.screenAccess}, Ghi màn hình: ${info.sightAccess}, ${info.settings.model}`;
+    const head = info && `Lee ${info.version}, ${info.platform}, Trợ năng: ${info.screenAccess}, Ghi màn hình: ${info.sightAccess}, ${info.settings.model}`;
     void invoke("copy_text", { text: [head, a.notice?.text, ...lines].filter(Boolean).join("\n") }).then(() => setCopied(true));
   };
 
@@ -78,7 +78,7 @@ export function App() {
   return (
     <main>
       <header>
-        <h1>Ơi</h1>
+        <h1>Lee</h1>
         <span>
           {a.items.length > 0 && <button className="quiet" onClick={copyLog} onBlur={() => setCopied(false)}>{copied ? "Đã chép" : "Chép nhật ký"}</button>}
           <button className="quiet" onClick={() => { a.stop(); setShowSettings(true); }}>Cài đặt</button>
@@ -88,7 +88,7 @@ export function App() {
       <div className="log" ref={log} aria-live="polite">
         {info.supported && !info.screenAccess && (
           <div className="notice">
-            Ơi chưa có quyền Trợ năng nên chưa bấm, gõ hay cuộn được trong ứng dụng khác.
+            Lee chưa có quyền Trợ năng nên chưa bấm, gõ hay cuộn được trong ứng dụng khác.
             <button onClick={() => { a.stop(); setShowSettings(true); }}>Cấp quyền</button>
           </div>
         )}
@@ -113,7 +113,7 @@ export function App() {
       {a.confirms.map((c) => (
         <section key={c.id} className="confirm" role="alertdialog" aria-label={c.label}>
           <strong>{c.label}?</strong>
-          <span>Ơi chỉ làm khi bạn bấm Đồng ý.</span>
+          <span>Lee chỉ làm khi bạn bấm Đồng ý.</span>
           <div>
             <button onClick={() => a.answer(c.id, false)}>Không</button>
             <button className="primary" onClick={() => a.answer(c.id, true)}>Đồng ý</button>

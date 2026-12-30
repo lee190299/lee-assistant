@@ -190,7 +190,7 @@ impl Toolbox {
         }
         if !self.screen.has_access() {
             self.screen.request_access();
-            return Err("Chưa có quyền Trợ năng (Accessibility). Nhờ người dùng mở Cài đặt hệ thống, Quyền riêng tư & Bảo mật, Trợ năng, bật Oi rồi mở lại app".into());
+            return Err("Chưa có quyền Trợ năng (Accessibility). Nhờ người dùng mở Cài đặt hệ thống, Quyền riêng tư & Bảo mật, Trợ năng, bật Lee rồi mở lại app".into());
         }
         let front = self.screen.front().await?;
         if consent::is_private(&front) {
@@ -333,7 +333,7 @@ impl Toolbox {
                 }
                 if !self.screen.has_sight() {
                     self.screen.request_sight();
-                    return Err("Chưa có quyền Ghi màn hình. Nhờ người dùng mở Cài đặt hệ thống, Quyền riêng tư & Bảo mật, Ghi màn hình, bật Oi rồi mở lại app".into());
+                    return Err("Chưa có quyền Ghi màn hình. Nhờ người dùng mở Cài đặt hệ thống, Quyền riêng tư & Bảo mật, Ghi màn hình, bật Lee rồi mở lại app".into());
                 }
                 let goal = args["goal"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or("Thiếu mục tiêu")?.to_string();
                 let minutes = args["minutes"].as_f64().unwrap_or(5.0).clamp(1.0, 15.0) as u64;
