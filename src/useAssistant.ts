@@ -8,6 +8,7 @@ type UiEvent =
   | { type: "audio"; data: string }
   | { type: "userText" | "assistantText"; text: string }
   | { type: "confirm" | "toolStarted"; id: number; label: string }
+  | { type: "toolProgress"; id: number; message: string }
   | { type: "toolFinished"; id: number; ok: boolean; message: string };
 
 export type Item =
@@ -82,6 +83,10 @@ export function useAssistant(halfDuplex: boolean) {
           case "toolStarted":
             setConfirms((all) => all.filter((c) => c.id !== e.id));
             return setItems((all) => [...all, { kind: "tool", id: e.id, label: e.label, state: "running" }]);
+          case "toolProgress":
+            return setItems((all) =>
+              all.map((i) => (i.kind === "tool" && i.id === e.id && i.state === "running" ? { ...i, message: e.message } : i)),
+            );
           case "toolFinished": {
             setConfirms((all) => all.filter((c) => c.id !== e.id));
             const state = e.ok ? "ok" : "failed";

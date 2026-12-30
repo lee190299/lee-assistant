@@ -4,13 +4,16 @@
 use crate::apps::{find_app, normalize, App, Match};
 use crate::consent;
 use crate::platform::{Capability, Platform, Res};
+use crate::sight::{self, Brain};
 use crate::screen::{Screen, TargetVerification, UiNode, UiSnapshot, WindowInfo};
 use serde_json::{json, Value};
-use std::{sync::{Arc, Mutex}, time::Duration};
+use std::{sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex}, time::Duration};
 use tokio::time::{sleep, Instant};
 use url::Url;
 
 const SHOWN: usize = 110;
+/// Điểm ảnh mỗi giây khi tự cuộn cho người dùng đọc.
+const READING_SPEED: f64 = 55.0;
 
 #[derive(Debug, Clone)]
 pub enum Action {
@@ -21,10 +24,13 @@ pub enum Action {
     SetMuted(bool),
     Status,
     ReadScreen,
-    Click { app: WindowInfo, node: UiNode },
+    Click { app: WindowInfo, node: UiNode, double: bool },
     TypeText { app: WindowInfo, node: Option<UiNode>, text: String, replace: bool, enter: bool },
     Keys { app: WindowInfo, combo: String },
-    Scroll { app: WindowInfo, at: (i32, i32), direction: String, ticks: i32 },
+    Scroll { app: WindowInfo, at: (i32, i32), direction: String, pixels: i32, duration: Duration, steady: bool },
+    ScrollToEdge { app: WindowInfo, top: bool },
+    /// Nhìn ảnh rồi tự thao tác nhiều bước. Chạy nền, xem `by_sight`.
+    BySight { app: WindowInfo, goal: String, limit: Duration },
     WaitFor { text: String, gone: bool, limit: Duration },
     SwitchTab { app: WindowInfo, name: String },
 }
@@ -56,7 +62,7 @@ impl Action {
             Action::SetMuted(false) => "Bật tiếng".into(),
             Action::Status => "Xem trạng thái máy".into(),
             Action::ReadScreen => "Đọc cửa sổ đang mở".into(),
-            Action::Click { app, node } => {
+            Action::Click { app, node, .. } => {
                 let name = [Some(node.name.as_str()), node.help.as_deref()].into_iter().flatten().find(|n| !n.trim().is_empty());
                 match name {
                     Some(n) => format!("Bấm “{}” trong {}", short(n, 60), app_name(app)),
@@ -68,7 +74,10 @@ impl Action {
                 "Nhập “{}”{} trong {}", short(text, 400), if *enter { " rồi nhấn Enter" } else { "" }, app_name(app)
             ),
             Action::Keys { app, combo } => format!("Nhấn {} trong {}", consent::real_keys(combo), app_name(app)),
-            Action::Scroll { app, .. } => format!("Cuộn {}", app_name(app)),
+            Action::Scroll { app, .. } | Action::ScrollToEdge { app, .. } => format!("Cuộn {}", app_name(app)),
+            Action::BySight { app, goal, limit } => format!(
+                "Tự điều khiển {} tối đa {} phút để: {}", app_name(app), limit.as_secs() / 60, short(goal, 200)
+            ),
             Action::WaitFor { text, gone, .. } => format!("Chờ “{}” {}", short(text, 40), if *gone { "biến mất" } else { "xuất hiện" }),
             Action::SwitchTab { name, .. } => format!("Chuyển sang tab “{}”", short(name, 40)),
         }
@@ -81,11 +90,19 @@ pub struct Toolbox {
     screen: Arc<dyn Screen>,
     /// Lần đọc màn hình gần nhất; mã nút (e1, e2...) chỉ đúng với lần này.
     seen: Arc<Mutex<Option<UiSnapshot>>>,
+    brain: Option<Arc<dyn Brain>>,
+    /// Vòng nhìn và làm đang giữ chuột phím.
+    busy: Arc<AtomicBool>,
 }
 
 impl Toolbox {
     pub fn new(platform: Arc<dyn Platform>, screen: Arc<dyn Screen>) -> Self {
-        Self { platform, screen, seen: Arc::default() }
+        Self { platform, screen, seen: Arc::default(), brain: None, busy: Arc::default() }
+    }
+
+    pub fn with_brain(mut self, brain: Arc<dyn Brain>) -> Self {
+        self.brain = Some(brain);
+        self
     }
 
     pub fn platform_name(&self) -> &'static str {
@@ -125,7 +142,10 @@ impl Toolbox {
             let id = "Mã nút trong lần đọc màn hình mới nhất, ví dụ e12";
             let name = "Tên đúng như trên màn hình của nút đó";
             list.push(tool("read_screen", "Đọc các nút, ô nhập và chữ trong cửa sổ trên cùng. Gọi trước khi bấm hoặc gõ", json!({}), &[]));
-            list.push(tool("click", "Bấm một nút, dòng, liên kết hoặc ô. Trả về màn hình mới", json!({"id": text(id), "name": text(name)}), &["id", "name"]));
+            list.push(tool("click", "Bấm một nút, dòng, liên kết hoặc ô. Trả về màn hình mới", json!({
+                "id": text(id), "name": text(name),
+                "double": {"type": "BOOLEAN", "description": "true để bấm đúp, như khi mở tệp trong Finder"}
+            }), &["id", "name"]));
             list.push(tool("type_text", "Nhập chữ vào ô. Trả về màn hình mới", json!({
                 "text": text("Chữ cần nhập, tiếng Việt có dấu đầy đủ"),
                 "id": text("Mã ô cần nhập. Bỏ trống để nhập vào ô đang có con trỏ"),
@@ -134,9 +154,10 @@ impl Toolbox {
                 "press_enter": {"type": "BOOLEAN", "description": "true để nhấn Enter sau khi nhập, như khi tìm kiếm hoặc gửi tin"}
             }), &["text"]));
             list.push(tool("press_keys", "Nhấn phím hoặc phím tắt. Trả về màn hình mới", json!({"keys": text("Ví dụ: enter, escape, cmd+t trên Mac, ctrl+t trên Windows")}), &["keys"]));
-            list.push(tool("scroll", "Cuộn cửa sổ. Trả về màn hình mới", json!({
+            list.push(tool("scroll", "Cuộn cửa sổ thật êm. Không trả về màn hình; gọi read_screen nếu cần bấm tiếp", json!({
                 "direction": {"type": "STRING", "enum": ["up", "down", "left", "right"]},
-                "amount": {"type": "INTEGER", "description": "1 đến 20, mặc định 5"},
+                "amount": {"type": "STRING", "enum": ["little", "half", "page", "edge"], "description": "Mặc định half. edge là lên đầu hoặc xuống cuối trang"},
+                "seconds": {"type": "INTEGER", "description": "Tự cuộn chậm liên tục trong chừng này giây để người dùng đọc, tối đa 120. Bỏ qua amount"},
                 "id": text("Mã vùng cần cuộn, bỏ trống để cuộn giữa cửa sổ")
             }), &["direction"]));
             list.push(tool("wait_for", "Chờ một chữ xuất hiện hoặc biến mất, thay vì đọc màn hình liên tục", json!({
@@ -145,6 +166,13 @@ impl Toolbox {
                 "seconds": {"type": "INTEGER", "description": "Tối đa 20"}
             }), &["text"]));
             list.push(tool("switch_tab", "Chuyển sang một tab trình duyệt đang mở", json!({"name": text("Tên tab hoặc trang web")}), &["name"]));
+            if self.brain.is_some() {
+                list.push(tool("work_by_sight", "Nhìn ảnh cửa sổ rồi tự thao tác nhiều bước. Dùng để chơi game, và cho app mà read_screen không thấy nút. Phải mở sẵn game hoặc app trước. Chạy nền, xong sẽ có thông báo", json!({
+                    "goal": text("Mục tiêu và luật chơi cần nhớ, viết đủ ý, ví dụ: chơi 2048, dồn ô lớn vào góc dưới trái, chơi tới khi thua"),
+                    "minutes": {"type": "INTEGER", "description": "1 đến 15, mặc định 5"}
+                }), &["goal"]));
+                list.push(tool("stop_by_sight", "Dừng việc work_by_sight đang chạy", json!({}), &[]));
+            }
         }
         if !list.is_empty() {
             list.push(tool("get_status", "Xem ứng dụng đang chạy và âm lượng hiện tại", json!({}), &[]));
@@ -156,6 +184,9 @@ impl Toolbox {
     async fn front(&self) -> Res<WindowInfo> {
         if !self.platform.supports(Capability::Screen) {
             return Err("Máy này chưa hỗ trợ việc đó".into());
+        }
+        if self.busy.load(Ordering::Relaxed) {
+            return Err("Đang tự điều khiển cửa sổ. Hãy gọi stop_by_sight trước nếu người dùng muốn làm việc khác".into());
         }
         if !self.screen.has_access() {
             self.screen.request_access();
@@ -169,9 +200,29 @@ impl Toolbox {
     }
 
     async fn look(&self, window: isize) -> Res<UiSnapshot> {
-        let snapshot = self.screen.snapshot(window).await?;
+        let mut snapshot = self.screen.snapshot(window).await?;
+        // Chrome, Zalo và các app web chỉ dựng danh sách nút sau khi được hỏi lần đầu.
+        for _ in 0..3 {
+            if !snapshot.is_sparse {
+                break;
+            }
+            sleep(Duration::from_millis(450)).await;
+            let again = self.screen.snapshot(window).await?;
+            if again.nodes.len() >= snapshot.nodes.len() {
+                snapshot = again;
+            }
+        }
         *self.seen.lock().unwrap() = Some(snapshot.clone());
         Ok(snapshot)
+    }
+
+    fn show(&self, snapshot: &UiSnapshot) -> String {
+        let text = snapshot.to_compact_prompt(SHOWN);
+        if snapshot.is_sparse && self.brain.is_some() {
+            format!("{text}\nCửa sổ này gần như không công bố nút. Nếu cần thao tác, dùng work_by_sight.")
+        } else {
+            text
+        }
     }
 
     /// Tìm nút theo mã trong lần đọc gần nhất. Mã cũ hoặc cửa sổ đã đổi thì từ chối, không đoán.
@@ -216,7 +267,7 @@ impl Toolbox {
                 let app = self.front().await?;
                 let node = self.node(&app, args)?;
                 let ask = consent::click(&node).is_some();
-                Ok(Plan { action: Action::Click { app, node }, ask })
+                Ok(Plan { action: Action::Click { app, node, double: args["double"] == true }, ask })
             }
             "type_text" => {
                 let app = self.front().await?;
@@ -257,8 +308,36 @@ impl Toolbox {
                     Some(_) => self.node(&app, args)?.center(),
                     None => app.rect.center(),
                 };
-                let ticks = args["amount"].as_f64().unwrap_or(5.0).clamp(1.0, 20.0) as i32;
-                quiet(Action::Scroll { app, at, direction, ticks })
+                if let Some(seconds) = args["seconds"].as_f64().filter(|s| *s > 0.0) {
+                    let duration = Duration::from_secs_f64(seconds.min(120.0));
+                    let pixels = (duration.as_secs_f64() * READING_SPEED) as i32;
+                    return quiet(Action::Scroll { app, at, direction, pixels, duration, steady: true });
+                }
+                let side = if matches!(direction.as_str(), "up" | "down") { app.rect.height() } else { app.rect.width() };
+                let part = match args["amount"].as_str().unwrap_or("half") {
+                    "edge" if direction == "up" || direction == "down" => {
+                        return quiet(Action::ScrollToEdge { top: direction == "up", app });
+                    }
+                    "little" => 0.25,
+                    "page" | "edge" => 0.85,
+                    _ => 0.5,
+                };
+                let pixels = ((side as f64 * part) as i32).max(80);
+                let duration = Duration::from_millis((260 + pixels as u64 / 3).min(650));
+                quiet(Action::Scroll { app, at, direction, pixels, duration, steady: false })
+            }
+            "work_by_sight" => {
+                let app = self.front().await?;
+                if self.brain.is_none() {
+                    return Err("Chưa có model nhìn ảnh".into());
+                }
+                if !self.screen.has_sight() {
+                    self.screen.request_sight();
+                    return Err("Chưa có quyền Ghi màn hình. Nhờ người dùng mở Cài đặt hệ thống, Quyền riêng tư & Bảo mật, Ghi màn hình, bật Oi rồi mở lại app".into());
+                }
+                let goal = args["goal"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or("Thiếu mục tiêu")?.to_string();
+                let minutes = args["minutes"].as_f64().unwrap_or(5.0).clamp(1.0, 15.0) as u64;
+                Ok(Plan { action: Action::BySight { app, goal, limit: Duration::from_secs(minutes * 60) }, ask: true })
             }
             "wait_for" => {
                 self.front().await?;
@@ -383,17 +462,17 @@ impl Toolbox {
             }
             Action::ReadScreen => {
                 let front = self.front().await?;
-                Ok(self.look(front.hwnd).await?.to_compact_prompt(SHOWN))
+                Ok(self.show(&self.look(front.hwnd).await?))
             }
-            Action::Click { app, node } => {
-                self.still(app, node).await?;
-                self.screen.press(app.hwnd, node).await?;
+            Action::Click { app, node, double } => {
+                let node = &self.still(app, node).await?;
+                self.screen.press(app.hwnd, node, *double).await?;
                 self.after(app, format!("Đã bấm “{}”", short(&node.name, 60))).await
             }
             Action::TypeText { app, node, text, replace, enter } => {
                 if let Some(node) = node {
-                    self.still(app, node).await?;
-                    self.screen.focus(app.hwnd, node).await?;
+                    let node = self.still(app, node).await?;
+                    self.screen.focus(app.hwnd, &node).await?;
                 }
                 // Xét lại ngay trước khi gõ: con trỏ có thể đã nhảy sang ô mật khẩu.
                 self.refuse_password_box().await?;
@@ -410,10 +489,23 @@ impl Toolbox {
                 self.screen.keys(app.hwnd, &consent::real_keys(combo)).await?;
                 self.after(app, format!("Đã nhấn {}", consent::real_keys(combo))).await
             }
-            Action::Scroll { app, at, direction, ticks } => {
-                self.screen.scroll(app.hwnd, *at, direction, *ticks).await?;
-                self.after(app, "Đã cuộn".into()).await
+            Action::Scroll { app, at, direction, pixels, duration, steady } => {
+                self.screen.scroll(app.hwnd, *at, direction, *pixels, *duration, *steady).await?;
+                *self.seen.lock().unwrap() = None; // các nút đã dời chỗ
+                Ok("Đã cuộn".into())
             }
+            Action::ScrollToEdge { app, top } => {
+                let key = match (cfg!(target_os = "macos"), top) {
+                    (true, true) => "cmd+up",
+                    (true, false) => "cmd+down",
+                    (false, true) => "ctrl+home",
+                    (false, false) => "ctrl+end",
+                };
+                self.screen.keys(app.hwnd, key).await?;
+                *self.seen.lock().unwrap() = None;
+                Ok(if *top { "Đã lên đầu trang" } else { "Đã xuống cuối trang" }.into())
+            }
+            Action::BySight { .. } => self.by_sight(action, &|_| {}).await,
             Action::WaitFor { text, gone, limit } => {
                 let until = Instant::now() + *limit;
                 let wanted = normalize(text);
@@ -424,7 +516,7 @@ impl Toolbox {
                         .chain(now.nodes.iter().flat_map(|n| [Some(n.name.as_str()), n.value.as_deref()]).flatten())
                         .any(|t| normalize(t).contains(&wanted));
                     if found != *gone {
-                        return Ok(format!("Đã thấy điều kiện chờ.\n{}", now.to_compact_prompt(SHOWN)));
+                        return Ok(format!("Đã thấy điều kiện chờ.\n{}", self.show(&now)));
                     }
                     if Instant::now() >= until {
                         return Err(format!("Hết {} giây mà chữ “{text}” vẫn {}", limit.as_secs(), if *gone { "còn" } else { "chưa có" }));
@@ -441,14 +533,47 @@ impl Toolbox {
 }
 
 impl Toolbox {
-    /// Nút người dùng vừa duyệt phải còn y nguyên ngay lúc bấm.
-    async fn still(&self, app: &WindowInfo, node: &UiNode) -> Res<()> {
+    /// Chạy vòng nhìn và làm tới khi xong, hết giờ hoặc bị huỷ (bỏ future này).
+    pub async fn by_sight(&self, action: &Action, progress: &(dyn Fn(String) + Send + Sync)) -> Res<String> {
+        let (Action::BySight { app, goal, limit }, Some(brain)) = (action, &self.brain) else {
+            return Err("Chưa có model nhìn ảnh".into());
+        };
+        struct Busy(Arc<AtomicBool>);
+        impl Drop for Busy {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Relaxed);
+            }
+        }
+        if self.busy.swap(true, Ordering::Relaxed) {
+            return Err("Đang tự điều khiển một cửa sổ rồi".into());
+        }
+        let _busy = Busy(self.busy.clone());
+        let task = sight::Task { app: app.clone(), goal: goal.clone(), limit: *limit };
+        sight::run(self.screen.as_ref(), brain.as_ref(), &task, progress).await
+    }
+
+    /// Nút người dùng vừa duyệt phải còn đó ngay lúc bấm. Trả về bản mới nhất của nút.
+    async fn still(&self, app: &WindowInfo, node: &UiNode) -> Res<UiNode> {
         if self.front().await?.hwnd != app.hwnd {
             return Err("Người dùng đã chuyển sang cửa sổ khác. Hãy gọi read_screen lại".into());
         }
         match self.screen.verify(node).await? {
-            TargetVerification::Matched { .. } => Ok(()),
-            TargetVerification::ProtectedField { .. } => Err("Đây là ô mật khẩu. Người dùng phải tự nhập".into()),
+            TargetVerification::Matched { .. } => return Ok(node.clone()),
+            TargetVerification::ProtectedField { .. } => return Err("Đây là ô mật khẩu. Người dùng phải tự nhập".into()),
+            _ => {}
+        }
+        // Phép kiểm tra nhanh chỉ đọc nhãn của chính nút. Zalo và trang web để chữ ở phần tử con,
+        // nên nó báo "đã đổi" dù nút còn nguyên. Đọc lại cả cửa sổ rồi tìm đúng loại, đúng tên.
+        let now = self.look(app.hwnd).await?;
+        let (x, y) = node.center();
+        let far = |n: &UiNode| (n.center().0 - x).abs() + (n.center().1 - y).abs();
+        let mut same: Vec<&UiNode> = now.nodes.iter()
+            .filter(|n| n.role == node.role && n.name == node.name && n.is_enabled && !n.is_protected).collect();
+        same.sort_by_key(|n| far(n));
+        match same.as_slice() {
+            // Nút không tên chỉ nhận ra được qua vị trí.
+            [near, ..] if far(near) <= if node.name.trim().is_empty() { 4 } else { 64 } => Ok((*near).clone()),
+            [only] if !node.name.trim().is_empty() => Ok((*only).clone()),
             _ => Err("Nút đã đổi hoặc biến mất. Hãy gọi read_screen lại".into()),
         }
     }
@@ -469,8 +594,8 @@ impl Toolbox {
             }
         }
         Ok(match seen {
-            Some((now, true)) => format!("{done}. Màn hình bây giờ:\n{}", now.to_compact_prompt(SHOWN)),
-            Some((now, false)) => format!("{done}, nhưng chưa thấy màn hình thay đổi:\n{}", now.to_compact_prompt(SHOWN)),
+            Some((now, true)) => format!("{done}. Màn hình bây giờ:\n{}", self.show(&now)),
+            Some((now, false)) => format!("{done}, nhưng chưa thấy màn hình thay đổi:\n{}", self.show(&now)),
             None => format!("{done}. Chưa đọc lại được màn hình, hãy gọi read_screen"),
         })
     }

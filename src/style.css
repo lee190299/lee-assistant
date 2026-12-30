@@ -61,3 +61,14 @@ footer input { flex: 1; min-width: 0; }
 .privacy { color: var(--muted); font-size: 13px; margin-top: auto; }
 .notice button { display: block; margin-top: 8px; }
 .confirm strong { overflow-wrap: anywhere; max-height: 30vh; overflow-y: auto; }
+.access { display: grid; gap: 10px; border-top: 1px solid var(--line); padding-top: 14px; margin-top: 6px; }
+.access > div { display: grid; gap: 4px; }
+.access .ok { color: var(--accent); }
+.access .off { color: var(--danger); }
+.access > button { justify-self: start; }
+
+/* Thu nhỏ vào góc lúc tự chơi: chỉ còn nút dừng và trạng thái. */
+@media (max-height: 200px) {
+  main { padding: 10px; justify-content: center; }
+  main > :not(footer), footer form { display: none; }
+}

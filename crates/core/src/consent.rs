@@ -39,7 +39,7 @@ pub fn is_private(app: &WindowInfo) -> bool {
     has_word(app, PRIVATE_APPS)
 }
 
-fn risky_label(role: &str, label: &str) -> bool {
+pub fn risky_label(role: &str, label: &str) -> bool {
     let words: String = label.to_lowercase().chars()
         .map(|c| if c.is_alphanumeric() || "'’".contains(c) { c } else { ' ' }).collect();
     let words = words.split_whitespace().collect::<Vec<_>>().join(" ");

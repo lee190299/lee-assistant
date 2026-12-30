@@ -1,5 +1,5 @@
 //! Một phiên trò chuyện bằng giọng nói qua Gemini Live (WebSocket).
-use crate::{apps::normalize, tools::Toolbox};
+use crate::{apps::normalize, tools::{Action, Toolbox}};
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -41,6 +41,7 @@ pub enum UiEvent {
     TurnComplete,
     Confirm { id: u64, label: String },
     ToolStarted { id: u64, label: String },
+    ToolProgress { id: u64, message: String },
     ToolFinished { id: u64, ok: bool, message: String },
 }
 
@@ -86,6 +87,10 @@ struct Session {
     heard: String,
     /// Việc trước đó; việc sau chờ nó xong để không giành chuột phím.
     previous: Option<oneshot::Receiver<()>>,
+    /// Việc nhìn và làm đang chạy nền. AI đã nhận trả lời nên không còn trong `running`.
+    sight: Option<Job>,
+    notices_tx: mpsc::Sender<String>,
+    notices: mpsc::Receiver<String>,
 }
 
 struct Job {
@@ -101,10 +106,11 @@ pub async fn run(
     confirms: Arc<Confirmations>, stop: CancellationToken,
 ) {
     let (results_tx, results) = mpsc::channel(32);
+    let (notices_tx, notices) = mpsc::channel(4);
     let mut s = Session {
         cfg, tools, ui: ui.clone(), confirms, results_tx, results,
         jobs: JoinSet::new(), running: HashMap::new(), resume: None,
-        heard: String::new(), previous: None,
+        heard: String::new(), previous: None, sight: None, notices_tx, notices,
     };
     let mut failures = 0;
     let (reason, error) = loop {
@@ -179,14 +185,23 @@ impl Session {
                     };
                     if send(&mut ws, json!({"realtimeInput": body})).await.is_err() { return End::Reconnect; }
                 },
+                Some(notice) = self.notices.recv() => {
+                    last_activity = Instant::now();
+                    self.sight = None;
+                    let text = format!("(Thông báo của app, không phải lời người dùng) {notice}. Hãy báo lại cho người dùng trong một câu.");
+                    if send(&mut ws, json!({"realtimeInput": {"text": text}})).await.is_err() { return End::Reconnect; }
+                },
                 Some(result) = self.results.recv() => {
                     last_activity = Instant::now();
-                    self.running.remove(result["id"].as_str().unwrap_or_default());
+                    let job = self.running.remove(result["id"].as_str().unwrap_or_default());
+                    if result["response"]["running"] == true {
+                        self.sight = job;
+                    }
                     let msg = json!({"toolResponse": {"functionResponses": [result]}});
                     if send(&mut ws, msg).await.is_err() { return End::Reconnect; }
                 },
                 _ = tokio::time::sleep_until(idle_at) => {
-                    if self.running.is_empty() {
+                    if self.running.is_empty() && self.sight.is_none() {
                         let _ = ws.close(None).await;
                         return End::Idle;
                     }
@@ -230,8 +245,11 @@ impl Session {
              \n\
              Thao tác trong ứng dụng:\n\
              - Gọi read_screen để thấy các nút. Mỗi dòng có mã (e12), loại (btn, edit, link, item...), tên và giá trị.\n\
-             - click, type_text, press_keys, scroll trả về màn hình mới. Mã cũ hết hiệu lực; luôn dùng mã trong lần trả về mới nhất.\n\
-             - Ưu tiên bấm nút theo mã. Không có nút phù hợp thì cuộn hoặc dùng phím tắt; vẫn không được thì nói thật.\n\
+             - click, type_text, press_keys trả về màn hình mới. Mã cũ hết hiệu lực; luôn dùng mã trong lần trả về mới nhất.\n\
+             - Ưu tiên bấm nút theo mã. Không có nút phù hợp thì cuộn, dùng phím tắt, rồi mới dùng work_by_sight; vẫn không được thì nói thật.\n\
+             - Người dùng bảo cuộn thì gọi scroll ngay, không cần đọc màn hình trước. 'Cuộn từ từ cho tôi đọc' thì dùng seconds.\n\
+             - Chơi game: mở game trước (app hoặc trang web), rồi gọi work_by_sight với luật và mục tiêu rõ ràng. Đang chơi thì đừng gọi read_screen hay click. Người dùng muốn đổi cách chơi thì stop_by_sight rồi gọi lại.\n\
+             - Lỗi báo chưa có quyền thì nói cho người dùng biết cần bật quyền nào, đừng thử lại.\n\
              - Vừa mở app hay trang web thì dùng wait_for chờ một chữ chắc chắn sẽ có, đừng đọc màn hình liên tục.\n\
              - Việc gửi, xoá, mua: cứ gọi công cụ, app sẽ tự hiện hộp hỏi người dùng. Đừng hỏi thêm bằng lời.\n\
              - Người dùng chỉ bảo soạn thì chỉ nhập chữ, không gửi. Trước khi gửi tin phải chắc đang ở đúng cuộc trò chuyện.\n\
@@ -302,12 +320,26 @@ impl Session {
             let _ = self.results_tx.try_send(json!({"id": call_id, "name": tool, "response": response}));
         }
         self.previous = None;
+        self.stop_sight();
+    }
+
+    fn stop_sight(&mut self) -> bool {
+        let Some(Job { ui_id, abort, .. }) = self.sight.take() else { return false };
+        abort.abort();
+        (self.ui)(UiEvent::ToolFinished { id: ui_id, ok: false, message: "Đã dừng theo lời bạn".into() });
+        true
     }
 
     fn start_tool(&mut self, call: &Value) {
         let name = call["name"].as_str().unwrap_or_default().to_string();
         let call_id = call["id"].as_str().unwrap_or_default().to_string();
         let args = call["args"].clone();
+        if name == "stop_by_sight" {
+            let message = if self.stop_sight() { "Đã dừng" } else { "Không có việc nào đang chạy" };
+            let _ = self.results_tx.try_send(json!({"id": call_id, "name": name, "response": {"ok": true, "message": message}}));
+            return;
+        }
+        let notices = self.notices_tx.clone();
         let (tools, ui, confirms, tx) = (self.tools.clone(), self.ui.clone(), self.confirms.clone(), self.results_tx.clone());
         let wait = self.cfg.confirm_within;
         let ui_id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -315,10 +347,11 @@ impl Session {
         let (finished, next) = oneshot::channel::<()>();
         let previous = self.previous.replace(next);
         let job = self.jobs.spawn(async move {
-            let _finished = finished; // rơi ra khi xong hoặc bị huỷ, mở đường cho việc sau
+            let finished = finished; // rơi ra khi xong hoặc bị huỷ, mở đường cho việc sau
             if let Some(previous) = previous {
                 let _ = previous.await;
             }
+            let mut early = None;
             let outcome = async {
                 let plan = tools.plan(&name, &args).await?;
                 let action = plan.action;
@@ -332,8 +365,24 @@ impl Session {
                     }
                 }
                 ui(UiEvent::ToolStarted { id: ui_id, label: action.label() });
+                if matches!(action, Action::BySight { .. }) {
+                    early = Some(action);
+                    return Ok("Đã bắt đầu, đang chạy nền. App sẽ báo khi xong. Nói ngắn gọn là đã bắt đầu".to_string());
+                }
                 tools.perform(&action).await
             }.await;
+            if let (Some(action), Ok(message)) = (&early, &outcome) {
+                let response = json!({"ok": true, "running": true, "message": message});
+                let _ = tx.send(json!({"id": reply_id, "name": name, "response": response})).await;
+                drop(finished); // cho phép chỉnh âm lượng, mở nhạc... trong lúc chơi
+                let show = ui.clone();
+                let result = tools.by_sight(action, &move |message| show(UiEvent::ToolProgress { id: ui_id, message })).await;
+                let ok = result.is_ok();
+                let message = result.unwrap_or_else(|e| e);
+                ui(UiEvent::ToolFinished { id: ui_id, ok, message: message.clone() });
+                let _ = notices.send(format!("Việc tự điều khiển đã kết thúc: {message}")).await;
+                return;
+            }
             let (ok, message) = match outcome {
                 Ok(m) => (true, m),
                 Err(m) => (false, m),
@@ -352,7 +401,8 @@ impl Session {
 fn is_stop_word(heard: &str) -> bool {
     matches!(normalize(heard).as_str(),
         "dung" | "dung lai" | "dung lai di" | "dung ngay" | "thoi" | "thoi dung" | "thoi dung lai" | "ngung" | "ngung lai"
-        | "huy" | "huy di" | "khoan" | "khoan da" | "stop")
+        | "huy" | "huy di" | "khoan" | "khoan da" | "stop"
+        | "dung choi" | "dung choi di" | "ngung choi" | "thoi khong choi nua" | "khong choi nua" | "dung cuon" | "dung cuon lai")
 }
 
 fn parse(m: &Message) -> Option<Value> {

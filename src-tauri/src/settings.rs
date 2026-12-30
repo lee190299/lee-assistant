@@ -3,30 +3,37 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 pub const MODELS: &[&str] = &["gemini-4-live", "gemini-live-1"];
+/// Model nhìn ảnh khi chơi game: nhanh trước, kỹ sau.
+pub const VISION_MODELS: &[&str] = &["gemini-3.5-flash-lite", "gemini-3.8-flash"];
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub model: String,
+    pub vision_model: String,
     /// Tạm ngắt mic khi trợ lý nói, dành cho loa ngoài bị vọng tiếng.
     pub half_duplex: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { model: MODELS[0].into(), half_duplex: false }
+        Self { model: MODELS[0].into(), vision_model: VISION_MODELS[0].into(), half_duplex: false }
     }
+}
+
+fn known(s: &Settings) -> bool {
+    MODELS.contains(&s.model.as_str()) && VISION_MODELS.contains(&s.vision_model.as_str())
 }
 
 pub fn load(dir: &Path) -> Settings {
     let saved: Option<Settings> = std::fs::read(dir.join("settings.json"))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok());
-    saved.filter(|s| MODELS.contains(&s.model.as_str())).unwrap_or_default()
+    saved.filter(known).unwrap_or_default()
 }
 
 pub fn save(dir: &Path, settings: &Settings) -> Result<(), String> {
-    if !MODELS.contains(&settings.model.as_str()) {
+    if !known(settings) {
         return Err("Model không được hỗ trợ".into());
     }
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;

@@ -3,5 +3,7 @@ pub mod apps;
 pub mod consent;
 pub mod platform;
 pub mod screen;
+mod scroll;
 pub mod session;
+pub mod sight;
 pub mod tools;

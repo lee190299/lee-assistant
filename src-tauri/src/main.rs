@@ -1,7 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod settings;
+mod shell;
 
-use oi_core::{platform::{self, Platform}, screen::{Desktop, Screen}, session::{self, Confirmations, Input, SessionConfig, UiEvent}, tools::Toolbox};
+use oi_core::{platform::{self, Platform}, screen::{Desktop, Screen}, session::{self, Confirmations, Input, SessionConfig, UiEvent}, sight::{self, GeminiBrain}, tools::Toolbox};
 use settings::Settings;
 use std::{path::PathBuf, sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex}, time::Duration};
 use tauri::{ipc::Channel, menu::{Menu, MenuItem}, tray::TrayIconBuilder, AppHandle, Emitter, Manager, State, WindowEvent};
@@ -27,10 +28,10 @@ struct AppState {
 }
 
 impl AppState {
-    fn new() -> Self {
+    fn new(app: AppHandle) -> Self {
         Self {
             platform: platform::current(),
-            screen: Arc::new(Desktop::default()),
+            screen: Arc::new(Desktop::new(Arc::new(shell::Window::new(app)))),
             running: Mutex::default(),
             next: AtomicU64::default(),
             hotkey_ok: Mutex::default(),
@@ -49,12 +50,15 @@ impl AppState {
 struct Info {
     settings: Settings,
     models: &'static [&'static str],
+    vision_models: &'static [&'static str],
     has_key: bool,
     key_error: Option<String>,
     hotkey_ok: bool,
     platform: &'static str,
     supported: bool,
     screen_access: bool,
+    sight_access: bool,
+    version: &'static str,
 }
 
 fn config_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -68,18 +72,53 @@ fn get_info(app: AppHandle, state: State<AppState>) -> Result<Info, String> {
     Ok(Info {
         settings: settings::load(&config_dir(&app)?),
         models: settings::MODELS,
+        vision_models: settings::VISION_MODELS,
         has_key: matches!(key, Ok(Some(_))),
         key_error: key.err(),
         hotkey_ok: *state.hotkey_ok.lock().unwrap(),
         platform: tools.platform_name(),
         supported: !tools.declarations().is_empty(),
         screen_access: state.screen.has_access(),
+        sight_access: state.screen.has_sight(),
+        version: env!("CARGO_PKG_VERSION"),
     })
 }
 
+/// `kind`: "control" là quyền Trợ năng, "sight" là quyền Ghi màn hình.
 #[tauri::command]
-fn request_screen_access(state: State<AppState>) {
-    state.screen.request_access();
+fn request_access(state: State<AppState>, kind: &str) {
+    match kind {
+        "sight" => state.screen.request_sight(),
+        _ => state.screen.request_access(),
+    }
+}
+
+/// Sau khi build lại, macOS vẫn hiện công tắc bật nhưng quyền thật thuộc về bản cũ.
+/// Xoá mục cũ của riêng Ơi rồi xin lại.
+#[tauri::command]
+async fn reset_access(state: State<'_, AppState>, kind: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let service = if kind == "sight" { "ScreenCapture" } else { "Accessibility" };
+        let ok = tauri::async_runtime::spawn_blocking(move || {
+            std::process::Command::new("/usr/bin/tccutil").args(["reset", service, "vn.oi.assistant"]).status()
+        }).await.map_err(|e| e.to_string())?.is_ok_and(|s| s.success());
+        if !ok {
+            return Err("Không đặt lại được quyền. Hãy xoá Oi khỏi danh sách bằng nút trừ rồi thêm lại".into());
+        }
+    }
+    request_access(state, &kind);
+    Ok(())
+}
+
+#[tauri::command]
+fn restart(app: AppHandle) {
+    app.restart();
+}
+
+#[tauri::command]
+async fn copy_text(text: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || oi_core::screen::copy_text(&text)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -102,6 +141,7 @@ fn start_session(app: AppHandle, state: State<AppState>, events: Channel<UiEvent
     if let Ok(url) = std::env::var("OI_LIVE_URL") {
         endpoint = url;
     }
+    let brain = GeminiBrain::new(sight::API, api_key.clone(), saved.vision_model);
     let cfg = SessionConfig {
         endpoint,
         api_key,
@@ -120,7 +160,7 @@ fn start_session(app: AppHandle, state: State<AppState>, events: Channel<UiEvent
     let ui: session::Ui = Arc::new(move |event| {
         let _ = events.send(event);
     });
-    let tools = state.tools();
+    let tools = state.tools().with_brain(Arc::new(brain));
     tauri::async_runtime::spawn(async move {
         session::run(cfg, tools, ui, input_rx, confirms, stop).await;
         let state = app.state::<AppState>();
@@ -170,6 +210,7 @@ fn show(app: &AppHandle) {
 
 /// Đánh thức. Bước 3 sẽ gọi cùng hàm này khi nghe thấy từ khoá.
 fn wake(app: &AppHandle) {
+    app.state::<AppState>().screen.remember_front();
     show(app);
     let _ = app.emit("wake", ());
 }
@@ -187,11 +228,11 @@ fn main() {
                 })
                 .build(),
         )
-        .manage(AppState::new())
         .invoke_handler(tauri::generate_handler![
-            get_info, request_screen_access, save_settings, save_api_key, start_session, stop_session, send_audio, send_text, answer_confirm
+            get_info, request_access, reset_access, restart, copy_text, save_settings, save_api_key, start_session, stop_session, send_audio, send_text, answer_confirm
         ])
         .setup(|app| {
+            app.manage(AppState::new(app.handle().clone()));
             let ok = app.global_shortcut().register(HOTKEY).is_ok();
             *app.state::<AppState>().hotkey_ok.lock().unwrap() = ok;
 
@@ -212,7 +253,9 @@ fn main() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                window.state::<AppState>().stop(); // không bao giờ nghe khi đã đóng cửa sổ
+                if let Some(state) = window.try_state::<AppState>() {
+                    state.stop();
+                } // không bao giờ nghe khi đã đóng cửa sổ
                 let _ = window.hide();
             }
         })

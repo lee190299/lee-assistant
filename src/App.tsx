@@ -10,12 +10,13 @@ const STATUS: Record<Phase, string> = {
   listening: "Đang nghe",
   speaking: "Đang trả lời",
 };
-const EXAMPLES = ["Mở Zalo", "Mở YouTube tìm nhạc Trịnh rồi bật bài đầu tiên", "Trong ghi chú, viết: mai mua sữa", "Cho âm lượng xuống 30"];
+const EXAMPLES = ["Cuộn xuống từ từ cho tôi đọc", "Mở YouTube tìm nhạc Trịnh rồi bật bài đầu tiên", "Mở trang play2048.co rồi tự chơi", "Trong ghi chú, viết: mai mua sữa", "Cho âm lượng xuống 30"];
 
 export function App() {
   const [info, setInfo] = useState<Info | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [draft, setDraft] = useState("");
+  const [copied, setCopied] = useState(false);
   const a = useAssistant(info?.settings.halfDuplex ?? false);
   const on = a.phase !== "off";
 
@@ -64,6 +65,12 @@ export function App() {
     void a.sendText(clean);
   };
 
+  const copyLog = () => {
+    const lines = a.items.map((i) => (i.kind === "tool" ? `[${i.state}] ${i.label}${i.message ? ` → ${i.message}` : ""}` : `${i.kind}: ${i.text}`));
+    const head = info && `Ơi ${info.version}, ${info.platform}, Trợ năng: ${info.screenAccess}, Ghi màn hình: ${info.sightAccess}, ${info.settings.model}`;
+    void invoke("copy_text", { text: [head, a.notice?.text, ...lines].filter(Boolean).join("\n") }).then(() => setCopied(true));
+  };
+
   if (!info) return null;
   if (showSettings)
     return <Settings info={info} onClose={() => setShowSettings(false)} onSaved={reload} />;
@@ -72,14 +79,17 @@ export function App() {
     <main>
       <header>
         <h1>Ơi</h1>
-        <button className="quiet" onClick={() => { a.stop(); setShowSettings(true); }}>Cài đặt</button>
+        <span>
+          {a.items.length > 0 && <button className="quiet" onClick={copyLog} onBlur={() => setCopied(false)}>{copied ? "Đã chép" : "Chép nhật ký"}</button>}
+          <button className="quiet" onClick={() => { a.stop(); setShowSettings(true); }}>Cài đặt</button>
+        </span>
       </header>
 
       <div className="log" ref={log} aria-live="polite">
         {info.supported && !info.screenAccess && (
           <div className="notice">
-            Để Ơi bấm và gõ trong ứng dụng khác, hãy bật Oi trong Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Trợ năng, rồi mở lại Ơi.
-            <button onClick={() => void invoke("request_screen_access")}>Mở phần cấp quyền</button>
+            Ơi chưa có quyền Trợ năng nên chưa bấm, gõ hay cuộn được trong ứng dụng khác.
+            <button onClick={() => { a.stop(); setShowSettings(true); }}>Cấp quyền</button>
           </div>
         )}
         {a.items.length === 0 && (

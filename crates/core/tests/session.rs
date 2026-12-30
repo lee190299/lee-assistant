@@ -1,7 +1,7 @@
 //! Chạy phiên thật với một máy chủ Gemini giả qua WebSocket và một máy tính giả.
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
-use oi_core::{apps::App, platform::*, screen::*, session::*, tools::Toolbox};
+use oi_core::{apps::App, platform::*, screen::*, session::*, sight::{Brain, BrainError, Move, Step}, tools::Toolbox};
 use serde_json::{json, Value};
 use std::{sync::{Arc, Mutex}, time::Duration};
 use tokio::{net::{TcpListener, TcpStream}, sync::mpsc, time::timeout};
@@ -48,7 +48,7 @@ impl Screen for FakeScreen {
     fn request_access(&self) {}
     async fn front(&self) -> Res<WindowInfo> {
         let (hwnd, process_name) = self.front.lock().unwrap().clone();
-        Ok(WindowInfo { hwnd, process_name, is_foreground: true, ..Default::default() })
+        Ok(WindowInfo { hwnd, process_name, is_foreground: true, rect: Rect { left: 0, top: 0, right: 1000, bottom: 1000 }, ..Default::default() })
     }
     async fn snapshot(&self, _: isize) -> Res<UiSnapshot> {
         let mut nodes = vec![ui("e1", "item", "Mẹ"), ui("e2", "btn", "Xoá trò chuyện"), ui("e3", "edit", "Mật khẩu")];
@@ -56,16 +56,40 @@ impl Screen for FakeScreen {
         if *self.chat_open.lock().unwrap() { nodes.push(ui("e4", "edit", "Nhập @, tin nhắn tới Mẹ")); nodes.push(ui("e5", "btn", "Gửi")); }
         Ok(UiSnapshot { window: self.front().await?, nodes, ..Default::default() })
     }
-    async fn verify(&self, n: &UiNode) -> Res<TargetVerification> { Ok(TargetVerification::Matched { center: n.center() }) }
-    async fn press(&self, _: isize, n: &UiNode) -> Res<()> {
+    // Như máy Mac thật: chữ nằm ở phần tử con nên phép kiểm tra nhanh thấy nhãn rỗng.
+    async fn verify(&self, n: &UiNode) -> Res<TargetVerification> {
+        Ok(if n.role == "item" { TargetVerification::StaleTarget { reason: "label changed to ''".into() } }
+            else { TargetVerification::Matched { center: n.center() } })
+    }
+    async fn press(&self, _: isize, n: &UiNode, _: bool) -> Res<()> {
         self.say(format!("press {}", n.name)); *self.chat_open.lock().unwrap() = true; Ok(())
     }
     async fn focus(&self, _: isize, n: &UiNode) -> Res<()> { self.say(format!("focus {}", n.id)); Ok(()) }
     async fn focused(&self) -> Res<Option<UiNode>> { Ok(None) }
     async fn insert_text(&self, _: isize, t: &str, _: bool) -> Res<()> { self.say(format!("type {t}")); Ok(()) }
     async fn keys(&self, _: isize, k: &str) -> Res<()> { self.say(format!("keys {k}")); Ok(()) }
-    async fn scroll(&self, _: isize, _: (i32, i32), d: &str, n: i32) -> Res<()> { self.say(format!("scroll {d} {n}")); Ok(()) }
+    async fn scroll(&self, _: isize, _: (i32, i32), d: &str, _: i32, t: Duration, _: bool) -> Res<()> {
+        self.say(format!("scroll {d}")); tokio::time::sleep(t).await; self.say("scrolled".into()); Ok(())
+    }
+    fn has_sight(&self) -> bool { true }
+    fn request_sight(&self) {}
+    async fn capture(&self, _: Rect) -> Res<String> { Ok(self.log().len().to_string()) }
+    async fn hold(&self, _: isize, k: &str, _: Duration) -> Res<()> { self.say(format!("hold {k}")); tokio::time::sleep(Duration::from_millis(20)).await; Ok(()) }
+    async fn click_at(&self, _: isize, at: (i32, i32), _: bool) -> Res<()> { self.say(format!("click {at:?}")); Ok(()) }
+    async fn drag(&self, _: isize, _: (i32, i32), _: (i32, i32)) -> Res<()> { Ok(()) }
+    fn compact(&self, on: bool) { self.say(format!("compact {on}")); }
     async fn switch_tab(&self, _: isize, _: &str) -> Res<Option<String>> { Ok(None) }
+}
+
+/// Đi phải mãi. Nếu được bảo "mua" thì bấm nút mua.
+struct Player;
+#[async_trait]
+impl Brain for Player {
+    async fn next(&self, task: &str, _: &str) -> Result<Move, BrainError> {
+        let step = |action: &str, key: &str, label: &str| Step { action: action.into(), key: key.into(), label: label.into(), x: 900, y: 900, ..Default::default() };
+        let steps = if task.contains("Mục tiêu: mua") { vec![step("click", "", "Mua ngay")] } else { vec![step("key", "right", "")] };
+        Ok(Move { thought: "Đi phải".into(), status: "continue".into(), steps })
+    }
 }
 
 struct Rig {
@@ -88,7 +112,7 @@ async fn rig(idle_ms: u64, confirm_ms: u64) -> Rig {
         model: "test".into(), now: "nay".into(),
         idle_after: Duration::from_millis(idle_ms), confirm_within: Duration::from_millis(confirm_ms),
     };
-    tokio::spawn(run(cfg, Toolbox::new(mac.clone(), screen.clone()), Arc::new(move |e| { let _ = etx.send(e); }), irx, confirms.clone(), stop.clone()));
+    tokio::spawn(run(cfg, Toolbox::new(mac.clone(), screen.clone()).with_brain(Arc::new(Player)), Arc::new(move |e| { let _ = etx.send(e); }), irx, confirms.clone(), stop.clone()));
     Rig { screen, mac, listener, events, input, confirms, stop }
 }
 impl Rig {
@@ -122,7 +146,7 @@ async fn opens_an_app_and_reports_back() {
     r.input.send(Input::Audio("AAAA".into())).await.unwrap(); // nói trước khi kết nối xong
     let (mut ws, setup) = r.accept().await;
     assert_eq!(setup["setup"]["generationConfig"]["responseModalities"][0], "AUDIO");
-    assert_eq!(setup["setup"]["tools"][0]["functionDeclarations"].as_array().unwrap().len(), 14);
+    assert_eq!(setup["setup"]["tools"][0]["functionDeclarations"].as_array().unwrap().len(), 16);
     assert_eq!(recv(&mut ws).await["realtimeInput"]["audio"]["data"], "AAAA");
     call(&mut ws, "c1", "open_app", json!({"name": "da lo"})).await;
     assert_eq!(response(&recv(&mut ws).await)["response"]["ok"], false);
@@ -281,4 +305,54 @@ async fn saying_stop_cancels_without_the_model() {
     call(&mut ws, "3", "press_keys", json!({"keys": "escape"})).await;
     push(&mut ws, json!({"serverContent": {"inputTranscription": {"text": "dừng nhạc lại"}}})).await;
     assert_eq!(response(&recv(&mut ws).await)["response"]["ok"], true);
+}
+
+#[tokio::test]
+async fn plays_in_the_background_until_told_to_stop() {
+    let mut r = rig(9000, 5000).await;
+    let (mut ws, _) = r.accept().await;
+    call(&mut ws, "g", "work_by_sight", json!({"goal": "đi phải", "minutes": 2})).await;
+    let UiEvent::Confirm { id, label } = r.until(|e| matches!(e, UiEvent::Confirm { .. })).await else { unreachable!() };
+    assert!(label.contains("tối đa 2 phút") && r.screen.log().is_empty());
+    r.confirms.answer(id, true);
+    assert_eq!(response(&recv(&mut ws).await)["response"]["running"], true);
+    r.until(|e| matches!(e, UiEvent::ToolProgress { .. })).await;
+    // Vẫn chỉnh được âm lượng, nhưng không được giành chuột phím.
+    call(&mut ws, "v", "set_volume", json!({"level": 20})).await;
+    assert_eq!(response(&recv(&mut ws).await)["response"]["ok"], true);
+    call(&mut ws, "c", "read_screen", json!({})).await;
+    assert_eq!(response(&recv(&mut ws).await)["response"]["ok"], false);
+    push(&mut ws, json!({"serverContent": {"inputTranscription": {"text": "dừng chơi"}}})).await;
+    r.until(|e| matches!(e, UiEvent::ToolFinished { ok: false, message, .. } if message.contains("theo lời bạn"))).await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let log = r.screen.log();
+    assert!(log.iter().filter(|l| *l == "hold right").count() >= 1 && log.last().unwrap() == "compact false", "{log:?}");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(r.screen.log().len(), log.len());
+    call(&mut ws, "again", "read_screen", json!({})).await;
+    assert_eq!(response(&recv(&mut ws).await)["response"]["ok"], true);
+}
+
+#[tokio::test]
+async fn never_buys_while_playing() {
+    let mut r = rig(9000, 5000).await;
+    let (mut ws, _) = r.accept().await;
+    call(&mut ws, "g", "work_by_sight", json!({"goal": "mua vật phẩm"})).await;
+    let UiEvent::Confirm { id, .. } = r.until(|e| matches!(e, UiEvent::Confirm { .. })).await else { unreachable!() };
+    r.confirms.answer(id, true);
+    recv(&mut ws).await;
+    let notice = recv(&mut ws).await;
+    assert!(notice["realtimeInput"]["text"].as_str().unwrap().contains("Mua ngay"), "{notice}");
+    assert!(!r.screen.log().iter().any(|l| l.starts_with("click")));
+}
+
+#[tokio::test]
+async fn a_long_scroll_stops_midway() {
+    let mut r = rig(9000, 5000).await;
+    let (mut ws, _) = r.accept().await;
+    call(&mut ws, "s", "scroll", json!({"direction": "down", "seconds": 60})).await;
+    r.until(|e| matches!(e, UiEvent::ToolStarted { .. })).await;
+    push(&mut ws, json!({"serverContent": {"inputTranscription": {"text": "dừng lại"}}})).await;
+    assert_eq!(response(&recv(&mut ws).await)["response"]["ok"], false);
+    assert_eq!(r.screen.log(), ["scroll down"]);
 }
