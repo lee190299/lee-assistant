@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 export type Info = {
   settings: { model: string; visionModel: string; halfDuplex: boolean };
@@ -13,6 +13,8 @@ export type Info = {
   screenAccess: boolean;
   sightAccess: boolean;
   version: string;
+  osVersion: string;
+  manualAccess: boolean;
 };
 
 export function Settings({ info, onClose, onSaved }: { info: Info; onClose: () => void; onSaved: () => Promise<Info> }) {
@@ -75,7 +77,7 @@ export function Settings({ info, onClose, onSaved }: { info: Info; onClose: () =
         {error && <p className="notice error" role="alert">{error}</p>}
         <button className="primary" disabled={!info.hasKey && !key.trim()}>Lưu</button>
       </form>
-      <Access info={info} onChanged={onSaved} onError={setError} />
+      <Access info={info} onChanged={onSaved} />
       <p className="privacy">Khi bạn bật nghe, giọng nói và chữ trong cửa sổ Lee đang thao tác được gửi tới Google để xử lý. Khi chơi game, ảnh của cửa sổ đó cũng được gửi. Ô mật khẩu và app quản lý mật khẩu không bao giờ được đọc. Khi đã dừng, mic tắt hẳn.</p>
     </main>
   );
@@ -86,9 +88,36 @@ const ACCESS = [
   { kind: "sight", name: "Ghi màn hình", why: "để nhìn và tự chơi game", on: (i: Info) => i.sightAccess },
 ];
 
-function Access({ info, onChanged, onError }: { info: Info; onChanged: () => Promise<Info>; onError: (e: string) => void }) {
-  const run = (command: string, kind?: string) =>
-    void invoke(command, { kind }).then(onChanged).catch((e) => onError(String(e)));
+function Steps({ info }: { info: Info }) {
+  if (info.manualAccess)
+    return (
+      <ol>
+        <li>Bấm <b>Mở trang cấp quyền</b>. Trang này tên tiếng Anh là <b>System &amp; App Protection Override</b>.</li>
+        <li>Bấm dấu <b>+</b>, chọn <b>Lee</b> trong mục gần đây hoặc trong thư mục Applications.</li>
+        <li>Chọn cho phép với <b>mọi ứng dụng</b> (tiếng Anh: <b>Override System Protections</b>).</li>
+      </ol>
+    );
+  return (
+    <ol>
+      <li>Bấm <b>Mở trang cấp quyền</b>.</li>
+      <li>Bật công tắc cạnh <b>Lee</b>. Không thấy Lee thì bấm dấu <b>+</b> và chọn Lee trong thư mục Applications.</li>
+    </ol>
+  );
+}
+
+function Access({ info, onChanged }: { info: Info; onChanged: () => Promise<Info> }) {
+  const [error, setError] = useState("");
+  const missing = !info.screenAccess || !info.sightAccess;
+  // Người dùng bật quyền ở cửa sổ khác; tự cập nhật để họ biết đã được chưa.
+  useEffect(() => {
+    if (!missing) return;
+    const timer = setInterval(() => void onChanged(), 1500);
+    return () => clearInterval(timer);
+  }, [missing, onChanged]);
+  const run = (command: string, kind?: string) => {
+    setError("");
+    void invoke(command, { kind }).then(onChanged).catch((e) => setError(String(e)));
+  };
   return (
     <section className="access">
       <strong>Quyền trên máy</strong>
@@ -96,16 +125,19 @@ function Access({ info, onChanged, onError }: { info: Info; onChanged: () => Pro
         <div key={a.kind}>
           <span>{a.name}: <b className={a.on(info) ? "ok" : "off"}>{a.on(info) ? "đã có" : "chưa có"}</b><small>{a.why}</small></span>
           {!a.on(info) && (
-            <span className="buttons">
-              <button type="button" onClick={() => run("request_access", a.kind)}>Cấp quyền</button>
-              <button type="button" className="quiet" onClick={() => run("reset_access", a.kind)}>Đã bật mà vẫn báo thiếu?</button>
-            </span>
+            <>
+              {a.kind === "control" && <Steps info={info} />}
+              <span className="buttons">
+                <button type="button" className="primary" onClick={() => run("request_access", a.kind)}>Mở trang cấp quyền</button>
+                {a.kind === "control" && <button type="button" onClick={() => run("reveal_app")}>Hiện Lee trong Finder</button>}
+                <button type="button" className="quiet" onClick={() => run("reset_access", a.kind)}>Đã thêm mà vẫn báo thiếu? Xoá quyền cũ rồi làm lại</button>
+              </span>
+            </>
           )}
         </div>
       ))}
-      {(!info.screenAccess || !info.sightAccess) && (
-        <button type="button" onClick={() => void invoke("restart")}>Mở lại Lee sau khi bật quyền</button>
-      )}
+      {error && <p className="notice error" role="alert">{error}</p>}
+      {missing && <button type="button" onClick={() => run("restart")}>Mở lại Lee sau khi bật quyền</button>}
     </section>
   );
 }

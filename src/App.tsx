@@ -67,7 +67,7 @@ export function App() {
 
   const copyLog = () => {
     const lines = a.items.map((i) => (i.kind === "tool" ? `[${i.state}] ${i.label}${i.message ? ` → ${i.message}` : ""}` : `${i.kind}: ${i.text}`));
-    const head = info && `Lee ${info.version}, ${info.platform}, Trợ năng: ${info.screenAccess}, Ghi màn hình: ${info.sightAccess}, ${info.settings.model}`;
+    const head = info && `Lee ${info.version}, ${info.platform} ${info.osVersion}, Trợ năng: ${info.screenAccess}, Ghi màn hình: ${info.sightAccess}, ${info.settings.model}`;
     void invoke("copy_text", { text: [head, a.notice?.text, ...lines].filter(Boolean).join("\n") }).then(() => setCopied(true));
   };
 

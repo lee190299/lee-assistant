@@ -59,6 +59,9 @@ struct Info {
     screen_access: bool,
     sight_access: bool,
     version: &'static str,
+    os_version: String,
+    /// macOS 27.3 trở lên: phải tự thêm app vào danh sách.
+    manual_access: bool,
 }
 
 fn config_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -81,16 +84,55 @@ fn get_info(app: AppHandle, state: State<AppState>) -> Result<Info, String> {
         screen_access: state.screen.has_access(),
         sight_access: state.screen.has_sight(),
         version: env!("CARGO_PKG_VERSION"),
+        os_version: format!("{}.{}", macos_version().0, macos_version().1),
+        manual_access: macos_version() >= (27, 3),
     })
 }
 
+/// Phiên bản macOS, ví dụ (27, 3). Hệ điều hành khác trả (0, 0).
+fn macos_version() -> (u32, u32) {
+    static VERSION: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+    *VERSION.get_or_init(|| {
+        if !cfg!(target_os = "macos") {
+            return (0, 0);
+        }
+        let out = std::process::Command::new("/usr/bin/sw_vers").arg("-productVersion").output();
+        parse_version(&out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default())
+    })
+}
+
+fn parse_version(text: &str) -> (u32, u32) {
+    let mut parts = text.trim().split('.').map(|p| p.parse().unwrap_or(0));
+    (parts.next().unwrap_or(0), parts.next().unwrap_or(0))
+}
+
 /// `kind`: "control" là quyền Trợ năng, "sight" là quyền Ghi màn hình.
+/// Từ macOS 27.3, lời xin quyền Trợ năng không còn hiện hộp thoại, nên luôn mở thẳng trang cài đặt.
 #[tauri::command]
-fn request_access(state: State<AppState>, kind: &str) {
-    match kind {
-        "sight" => state.screen.request_sight(),
-        _ => state.screen.request_access(),
+fn request_access(state: State<AppState>, kind: &str) -> Result<(), String> {
+    let pane = if kind == "sight" {
+        state.screen.request_sight();
+        "Privacy_ScreenCapture"
+    } else {
+        state.screen.request_access();
+        "Privacy_Accessibility"
+    };
+    if cfg!(target_os = "macos") {
+        let url = format!("x-apple.systempreferences:com.apple.preference.security?{pane}");
+        let opened = std::process::Command::new("/usr/bin/open").arg(url).status();
+        if !opened.is_ok_and(|s| s.success()) {
+            return Err("Không mở được Cài đặt hệ thống. Hãy mở thủ công, vào Quyền riêng tư & Bảo mật".into());
+        }
     }
+    Ok(())
+}
+
+/// Hiện Lee.app trong Finder để kéo vào danh sách quyền.
+#[tauri::command]
+fn reveal_app() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let bundle = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).unwrap_or(&exe);
+    std::process::Command::new("/usr/bin/open").arg("-R").arg(bundle).status().map(drop).map_err(|e| e.to_string())
 }
 
 /// Sau khi build lại, macOS vẫn hiện công tắc bật nhưng quyền thật thuộc về bản cũ.
@@ -107,8 +149,7 @@ async fn reset_access(state: State<'_, AppState>, kind: String) -> Result<(), St
             return Err("Không đặt lại được quyền. Hãy xoá Lee khỏi danh sách bằng nút trừ rồi thêm lại".into());
         }
     }
-    request_access(state, &kind);
-    Ok(())
+    request_access(state, &kind)
 }
 
 #[tauri::command]
@@ -229,7 +270,7 @@ fn main() {
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
-            get_info, request_access, reset_access, restart, copy_text, save_settings, save_api_key, start_session, stop_session, send_audio, send_text, answer_confirm
+            get_info, reveal_app, request_access, reset_access, restart, copy_text, save_settings, save_api_key, start_session, stop_session, send_audio, send_text, answer_confirm
         ])
         .setup(|app| {
             app.manage(AppState::new(app.handle().clone()));
@@ -267,4 +308,15 @@ fn main() {
                 show(_app);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn compares_macos_versions() {
+        assert!(super::parse_version("27.3.1\n") >= (27, 3));
+        assert!(super::parse_version("27.2") < (27, 3) && super::parse_version("26.10") < (27, 3));
+        assert!(super::parse_version("28.0") >= (27, 3));
+        assert_eq!(super::parse_version(""), (0, 0));
+    }
 }

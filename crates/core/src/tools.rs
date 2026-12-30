@@ -190,7 +190,7 @@ impl Toolbox {
         }
         if !self.screen.has_access() {
             self.screen.request_access();
-            return Err("Chưa có quyền Trợ năng (Accessibility). Nhờ người dùng mở Cài đặt hệ thống, Quyền riêng tư & Bảo mật, Trợ năng, bật Lee rồi mở lại app".into());
+            return Err("Chưa có quyền Trợ năng. Nhờ người dùng mở Cài đặt của Lee, mục Quyền trên máy, rồi làm theo các bước ở đó".into());
         }
         let front = self.screen.front().await?;
         if consent::is_private(&front) {

@@ -25,12 +25,14 @@ Lệnh này build, chép `Lee.app` vào Applications rồi mở lên. Lần đ�
 1. Dán API key Gemini vào màn hình Cài đặt (tạo tại aistudio.google.com).
 2. Cũng ở Cài đặt, cấp hai quyền rồi bấm "Mở lại Lee":
    - **Trợ năng**: để bấm, gõ, cuộn trong app khác.
+     Từ macOS 27.3, Apple bỏ hộp thoại xin quyền này và đổi tên trang thành "System & App Protection Override":
+     bấm **+**, chọn Lee, rồi chọn "Override System Protections". App có nút mở đúng trang.
    - **Ghi màn hình**: để nhìn và tự chơi game.
 3. Bấm nút tròn hoặc ⌥⇧Space, cho phép dùng Micro.
 
 Mac mini không có micro sẵn: cần micro ngoài, webcam hoặc tai nghe.
 
-**Đã bật quyền mà vẫn báo thiếu?** macOS gắn quyền với đúng một bản build. Bấm "Đã bật mà vẫn báo thiếu?" trong
+**Đã bật quyền mà vẫn báo thiếu?** macOS gắn quyền với đúng một bản build. Bấm "Đã thêm mà vẫn báo thiếu?" trong
 Cài đặt để xoá quyền cũ và xin lại. Nếu máy có chứng chỉ Apple Development (có Xcode đăng nhập Apple ID), `npm run mac`
 tự dùng nó để ký và quyền được giữ nguyên qua các lần build.
 

@@ -67,6 +67,10 @@ footer input { flex: 1; min-width: 0; }
 .access .off { color: var(--danger); }
 .access > button { justify-self: start; }
 
+.access ol { margin: 0; padding-left: 20px; font-size: 14px; }
+.access .buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.access .quiet { text-align: left; }
+
 /* Thu nhỏ vào góc lúc tự chơi: chỉ còn nút dừng và trạng thái. */
 @media (max-height: 200px) {
   main { padding: 10px; justify-content: center; }
