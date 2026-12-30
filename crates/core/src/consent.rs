@@ -27,6 +27,8 @@ const SAFE_KEYS: &[&str] = &[
     "mod+s", "mod+o", "mod+p", "mod+b", "mod+i", "mod+u", "mod+k", "mod+=", "mod+-", "mod+0", "mod+1", "mod+2",
     "mod+3", "mod+4", "mod+5", "mod+6", "mod+7", "mod+8", "mod+9", "mod+[", "mod+]", "mod+left", "mod+right",
     "mod+up", "mod+down", "mod+shift+t", "ctrl+tab", "ctrl+shift+tab", "alt+left", "alt+right",
+    "mod+h", "mod+m", "mod+x", "mod+y", "mod+d", "mod+shift+[", "mod+shift+]", "mod+`", "ctrl+mod+f", "mod+shift+f",
+    "f3", "f5", "f11", "shift+n", "shift+p", "shift+,", "shift+.", "shift+space",
     "play_pause", "media_next", "media_prev", "volume_up", "volume_down", "mute",
 ];
 
@@ -110,11 +112,28 @@ pub fn real_keys(canonical: &str) -> String {
     canonical.replace("mod", if cfg!(target_os = "macos") { "cmd" } else { "ctrl" })
 }
 
-pub fn keys_need_asking(canonical: &str) -> bool {
+const BROWSERS: &[&str] = &["chrome", "safari", "firefox", "edge", "msedge", "brave", "arc", "opera", "coc coc", "cococ", "browser"];
+
+/// Phím tắt vô hại thì làm luôn. Chỉ hỏi khi có thể gửi, xoá, đóng mất việc, hoặc không rõ hậu quả.
+pub fn keys(app: &WindowInfo, canonical: &str, focused: Option<&UiNode>) -> bool {
     let fixed = if cfg!(target_os = "macos") { canonical.to_string() } else {
         canonical.replace("mod+tab", "ctrl+tab").replace("mod+shift+tab", "ctrl+shift+tab")
     };
-    !SAFE_KEYS.contains(&fixed.as_str())
+    if SAFE_KEYS.contains(&fixed.as_str()) {
+        return false;
+    }
+    match fixed.as_str() {
+        "enter" => enter(app, focused),
+        // Một phím đơn: phóng to, tạm dừng, tua, tắt tiếng video. Trong Terminal thì có thể là lệnh.
+        k if k.chars().count() == 1 => has_word(app, TERMINALS),
+        // Phím cách còn bấm nút đang được chọn.
+        "space" => has_word(app, TERMINALS) || focused.is_some_and(|n| n.role != "edit" && !n.name.is_empty() && click(n).is_some()),
+        // Xoá chữ trong ô nhập thì được; ngoài ô nhập có thể xoá tệp hoặc email.
+        "backspace" => !focused.is_some_and(|n| n.role == "edit"),
+        // Đóng tab trình duyệt mở lại được.
+        "mod+w" => !has_word(app, BROWSERS),
+        _ => true,
+    }
 }
 
 #[cfg(test)]
@@ -154,14 +173,19 @@ mod tests {
     }
 
     #[test]
-    fn unknown_shortcuts_ask() {
+    fn only_consequential_keys_ask() {
         let m = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
-        assert!(!keys_need_asking(&canonical_keys(&format!("Shift+{m}+T"))));
-        assert!(!keys_need_asking(&canonical_keys(&format!("{m}+c"))));
-        assert!(!keys_need_asking(&canonical_keys("Ctrl+Tab")));
-        for bad in [format!("{m}+w"), format!("{m}+q"), format!("{m}+delete"), "delete".into(), "alt+f4".into(), "space".into(), "x".into()] {
-            assert!(keys_need_asking(&canonical_keys(&bad)), "{bad}");
+        let chrome = app("Google Chrome");
+        let ask = |a: &WindowInfo, k: &str, f: Option<&UiNode>| keys(a, &canonical_keys(k), f);
+        for ok in ["f", "k", "m", "space", "0", "Ctrl+Tab", "escape", "f11", &format!("Shift+{m}+T"), &format!("{m}+c"), &format!("{m}+w")] {
+            assert!(!ask(&chrome, ok, None), "{ok}");
         }
+        for bad in [format!("{m}+q"), format!("{m}+backspace"), format!("{m}+enter"), "delete".into(), "alt+f4".into(), "backspace".into(), "enter".into()] {
+            assert!(ask(&chrome, &bad, None), "{bad}");
+        }
+        assert!(ask(&chrome, "space", Some(&node("btn", "Gửi"))) && !ask(&chrome, "space", Some(&node("btn", "Phát"))));
+        assert!(!ask(&chrome, "backspace", Some(&node("edit", "Aa"))));
+        assert!(ask(&app("Terminal"), "y", None) && ask(&app("Notes"), &format!("{m}+w"), None));
         assert_eq!(real_keys(&canonical_keys(&format!("{m}+c"))), format!("{m}+c"));
     }
 }

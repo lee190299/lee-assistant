@@ -48,7 +48,9 @@ Nói “dừng lại” để bỏ việc đang làm. Dừng hẳn bằng ⌥⇧
 
 - Nút gửi, xoá, mua, thanh toán, chuyển tiền, đăng, xác nhận, gọi... (tiếng Việt và tiếng Anh), và nút không có tên.
 - Phím Enter ở mọi nơi trừ ô tìm kiếm và thanh địa chỉ, vì Enter có thể gửi tin hoặc chạy lệnh.
-- Phím tắt lạ, như đóng cửa sổ hoặc xoá. Thoát ứng dụng.
+- Phím xoá ngoài ô nhập chữ, đóng cửa sổ, phím tắt lạ. Thoát ứng dụng.
+
+Phím đơn như `f`, `k`, `m`, phím cách và các phím tắt quen thuộc thì làm luôn (trừ trong Terminal).
 
 Ô mật khẩu và app quản lý mật khẩu bị chặn hoàn toàn. Sửa danh sách trong `crates/core/src/consent.rs`.
 

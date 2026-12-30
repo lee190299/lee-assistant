@@ -293,11 +293,7 @@ impl Toolbox {
                 if combo.is_empty() {
                     return Err("Thiếu tên phím".into());
                 }
-                let ask = if combo == "enter" {
-                    consent::enter(&app, self.refuse_password_box().await?.as_ref())
-                } else {
-                    consent::keys_need_asking(&combo)
-                };
+                let ask = consent::keys(&app, &combo, self.refuse_password_box().await?.as_ref());
                 Ok(Plan { action: Action::Keys { app, combo }, ask })
             }
             "scroll" => {
