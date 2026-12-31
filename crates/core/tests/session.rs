@@ -110,7 +110,7 @@ async fn rig(idle_ms: u64, confirm_ms: u64) -> Rig {
     let cfg = SessionConfig {
         endpoint: format!("ws://{}/live", listener.local_addr().unwrap()), api_key: "k".into(),
         model: "test".into(), now: "nay".into(),
-        idle_after: Duration::from_millis(idle_ms), confirm_within: Duration::from_millis(confirm_ms), heard_locally: false, mind: None,
+        idle_after: Duration::from_millis(idle_ms), confirm_within: Duration::from_millis(confirm_ms), heard_locally: false, mind: None, voice: Arc::new(oi_core::voice::Silent),
     };
     tokio::spawn(run(cfg, Toolbox::new(mac.clone(), screen.clone()).with_brain(Arc::new(Player)), Arc::new(move |e| { let _ = etx.send(e); }), irx, confirms.clone(), stop.clone()));
     Rig { screen, mac, listener, events, input, confirms, stop }
@@ -376,7 +376,7 @@ async fn local_rig_with(key: &str, idle_ms: u64, mind: Option<Arc<dyn Mind>>) ->
     (r.events, r.input, r.stop) = (events, input, CancellationToken::new());
     let cfg = SessionConfig {
         endpoint: format!("ws://{}/live", r.listener.local_addr().unwrap()), api_key: key.into(), model: "test".into(), now: "nay".into(),
-        idle_after: Duration::from_millis(idle_ms), confirm_within: Duration::from_millis(1000), heard_locally: true, mind,
+        idle_after: Duration::from_millis(idle_ms), confirm_within: Duration::from_millis(1000), heard_locally: true, mind, voice: Arc::new(Beeper),
     };
     let tools = Toolbox::new(r.mac.clone(), r.screen.clone()).with_brain(Arc::new(Player));
     tokio::spawn(local::run(cfg, tools, Arc::new(move |e| { let _ = etx.send(e); }), irx, r.confirms.clone(), r.stop.clone(),
@@ -426,14 +426,14 @@ async fn hard_sentences_reach_gemini_as_text_and_can_be_cut_short() {
 
     let audio = |d: &str| json!({"serverContent": {"modelTurn": {"parts": [{"inlineData": {"data": d}}]}}});
     push(&mut ws, audio("AAAA")).await;
-    r.until(|e| *e == UiEvent::Audio { data: "AAAA".into() }).await;
+    r.until(|e| *e == UiEvent::Audio { data: "AAAA".into(), rate: 24_000 }).await;
     voice.send(Heard::Partial("Khoan đã".into())).unwrap();
     r.until(|e| *e == UiEvent::Interrupted).await;
     push(&mut ws, audio("BBBB")).await; // phần còn lại của lượt bị ngắt phải bỏ
     push(&mut ws, json!({"serverContent": {"turnComplete": true}})).await;
     push(&mut ws, audio("CCCC")).await;
     let next = r.until(|e| matches!(e, UiEvent::Audio { .. })).await;
-    assert_eq!(next, UiEvent::Audio { data: "CCCC".into() });
+    assert_eq!(next, UiEvent::Audio { data: "CCCC".into(), rate: 24_000 });
 }
 
 #[tokio::test]
@@ -454,6 +454,42 @@ async fn silence_ends_local_listening() {
 }
 
 // ---- Model khác Gemini ----
+/// Mỗi câu một mẩu tiếng, nội dung là chính câu đó.
+struct Beeper;
+#[async_trait]
+impl oi_core::voice::Voice for Beeper {
+    async fn speak(&self, text: &str, out: mpsc::UnboundedSender<oi_core::voice::Sound>) {
+        let _ = out.send(oi_core::voice::Sound { pcm: text.into(), rate: 48_000 });
+    }
+}
+/// Viết từng chữ một, và chỉ viết nốt khi được phép.
+struct SlowWriter { go_on: tokio::sync::Notify }
+#[async_trait]
+impl Mind for SlowWriter {
+    async fn turn(&self, _: &str, _: &str, _: Option<&str>, _: bool) -> Result<String, String> { unreachable!() }
+    async fn turn_live(&self, _: &str, _: &str, _: bool, on_text: &(dyn Fn(&str) + Send + Sync)) -> Result<String, String> {
+        let (first, rest) = (r#"{"say":"Em mở đây. Chờ"#, r#" chút nhé","calls":[{"name":"open_app","args":{"name":"Zalo"}}],"done":true}"#);
+        first.chars().for_each(|c| on_text(&c.to_string()));
+        self.go_on.notified().await;
+        on_text(rest);
+        Ok(format!("{first}{rest}"))
+    }
+}
+
+#[tokio::test]
+async fn speaks_before_the_model_finishes_and_skips_the_last_round() {
+    use base64::Engine;
+    let sound = |t: &str| UiEvent::Audio { data: base64::engine::general_purpose::STANDARD.encode(t), rate: 48_000 };
+    let mind = Arc::new(SlowWriter { go_on: Default::default() });
+    let (mut r, voice) = local_rig_with("", 5000, Some(mind.clone())).await;
+    voice.send(Heard::Final("Mở ứng dụng nhắn tin giúp anh với em ơi".into())).unwrap();
+    r.until(|e| *e == sound("Em mở đây.")).await; // model vẫn đang viết dở
+    mind.go_on.notify_one();
+    r.until(|e| *e == sound("Chờ chút nhé")).await;
+    r.until(|e| *e == UiEvent::TurnComplete).await; // không hỏi model thêm lượt nào
+    assert_eq!(r.log(), ["open Zalo"]);
+}
+
 /// Trả lần lượt các câu soạn sẵn và ghi lại những gì được hỏi.
 #[derive(Default)]
 struct Script { replies: Mutex<Vec<&'static str>>, asked: Mutex<Vec<String>>, slow: Mutex<bool> }

@@ -7,6 +7,8 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 pub enum Heard {
     /// Câu đang nói dở; thay thế bản trước đó.
     Partial(String),
+    /// Người nói vừa ngừng, câu dở có thể đã trọn.
+    Pause,
     /// Câu đã chốt.
     Final(String),
 }
@@ -38,6 +40,24 @@ fn join(words: &[tinyasr::Word]) -> String {
     text
 }
 
+/// Im lặng (giây) đủ để model đã nghe lại trọn câu dở.
+const PAUSE: f32 = 0.4;
+
+/// Im lặng bao lâu thì coi là nói xong. Câu còn lửng thì chờ thêm.
+fn patience(text: &str) -> f32 {
+    const DANGLING: &[&str] = &[
+        "rồi", "và", "thì", "là", "mà", "nhưng", "hoặc", "hay", "với", "cho", "của", "để", "vì", "nếu", "khi", "ở", "từ", "đến", "trong",
+        "bằng", "các", "những", "một", "cái", "à", "ừ", "ờ", "ừm", "tên", "nội", "tìm", "mở", "nhắn", "gửi", "bảo", "viết", "ghi", "gõ",
+    ];
+    let bare = text.trim_end_matches(['.', ',', '…', ' ']);
+    let last = bare.rsplit(' ').next().unwrap_or_default().to_lowercase();
+    if DANGLING.contains(&last.as_str()) || text.ends_with(',') || text.ends_with("...") {
+        1.4
+    } else {
+        0.64
+    }
+}
+
 impl Ears {
     pub fn load(dir: &Path) -> Res<Self> {
         let (asr, vad) = (unzip(&dir.join("vi.tzf.gz"))?, unzip(&dir.join("silero_vad.onnx.gz"))?);
@@ -52,34 +72,70 @@ impl Ears {
         let (tx, heard) = unbounded_channel();
         let models = self.0.clone();
         std::thread::spawn(move || {
-            let started = std::time::Instant::now();
-            let options = tinyasr::Options { clock: Some(Box::new(move || started.elapsed().as_secs_f64())), ..Default::default() };
-            let Ok(mut session) = tinyasr::Session::new(&models, "vi", options) else { return };
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            session.set_context_phrases(&names, 0.0);
+            let started = std::time::Instant::now();
+            let open = || {
+                let options = tinyasr::Options { clock: Some(Box::new(move || started.elapsed().as_secs_f64())), ..Default::default() };
+                let mut session = tinyasr::Session::new(&models, "vi", options).ok()?;
+                session.set_context_phrases(&names, 0.0);
+                Some(session)
+            };
+            let Some(mut session) = open() else { return };
             // Model chốt dần từng khúc của câu dài; câu chỉ xong khi không còn chữ nào để ngỏ.
             let mut settled: Vec<tinyasr::Word> = Vec::new();
+            let (mut latest, mut paused) = (String::new(), false);
             while let Ok(mut samples) = incoming.recv() {
                 samples.extend(incoming.try_iter().flatten()); // máy bận thì gộp lại cho kịp
+                let mut news = Vec::new();
                 for event in session.push(&samples) {
-                    let message = match event {
-                        tinyasr::Event::Commit(words) => {
-                            settled.extend(words);
-                            continue;
-                        }
+                    match event {
+                        tinyasr::Event::Commit(words) => settled.extend(words),
                         tinyasr::Event::Partial { open, tail } if open.is_empty() && tail.is_empty() => {
-                            if settled.is_empty() { continue; }
-                            Heard::Final(join(&std::mem::take(&mut settled)))
+                            latest.clear();
+                            if !settled.is_empty() {
+                                news.push(Heard::Final(join(&std::mem::take(&mut settled))));
+                            }
                         }
-                        tinyasr::Event::Partial { open, tail } => Heard::Partial(join(&[settled.clone(), open, tail].concat())),
-                        _ => continue,
-                    };
-                    if tx.send(message).is_err() {
-                        return;
+                        tinyasr::Event::Partial { open, tail } => {
+                            latest = join(&[settled.clone(), open, tail].concat());
+                            news.push(Heard::Partial(latest.clone()));
+                        }
+                        _ => {}
                     }
+                }
+                // Model tiếng Việt không có phần đoán hết câu, tự nó chờ im lặng tới 1,6 giây. Lee tự quyết sớm hơn:
+                // sau 0,32 giây im lặng model đã nghe lại trọn câu, nên chữ lúc này là chữ cuối cùng.
+                let quiet = session.quiet();
+                if quiet < PAUSE {
+                    paused = false;
+                } else if !latest.is_empty() {
+                    if !paused {
+                        paused = true;
+                        news.push(Heard::Pause);
+                    }
+                    if quiet >= patience(&latest) {
+                        settled.clear();
+                        news.push(Heard::Final(std::mem::take(&mut latest)));
+                        let Some(next) = open() else { return };
+                        session = next;
+                    }
+                }
+                if news.into_iter().any(|heard| tx.send(heard).is_err()) {
+                    return;
                 }
             }
         });
         Ear { audio, heard }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::patience;
+
+    #[test]
+    fn waits_longer_for_unfinished_thoughts() {
+        assert!(patience("Mở Zalo rồi") > 1.0 && patience("Nhắn mẹ là.") > 1.0 && patience("Tìm") > 1.0);
+        assert!(patience("Mai trời có mưa không?") < 0.7 && patience("Mở Zalo.") < 0.7);
     }
 }

@@ -1,6 +1,6 @@
 # Lee: trợ lý giọng nói tiếng Việt
 
-Bản 0.5: nói một câu, Lee mở app, đọc các nút trên cửa sổ, rồi bấm, gõ, cuộn, chờ và trả lời bằng giọng.
+Bản 0.6: nói một câu, Lee mở app, đọc các nút trên cửa sổ, rồi bấm, gõ, cuộn, chờ và trả lời bằng giọng.
 Với game và app tự vẽ giao diện, Lee nhìn ảnh cửa sổ rồi tự thao tác.
 macOS là nền tảng chính. Mã cho Windows đã có nhưng chưa chạy thử trên máy Windows.
 
@@ -68,7 +68,10 @@ Cài đặt → "Model trả lời". Lớp kết nối lấy từ BUADive.
 | API kiểu OpenAI | OpenAI, OpenRouter, hoặc model trên máy qua Ollama, LM Studio (không cần key) |
 | API Anthropic | API key |
 
-- Các model này trả về chữ; Lee đọc bằng giọng tiếng Việt của macOS. Muốn giọng hay hơn: Cài đặt hệ thống → Trợ năng → Nội dung đọc → tải thêm giọng tiếng Việt.
+- Các model này trả về chữ; Lee đọc ngay trên máy bằng [VieNeu-TTS-Rust](https://github.com/vuisme/VieNeu-TTS-Rust), 33 giọng, chọn trong Cài đặt.
+  Lần đầu app tự tải model q8 (khoảng 186 MB) từ Hugging Face vào thư mục dữ liệu của app; trong lúc chờ thì dùng giọng macOS.
+- Lee đọc từng câu ngay khi model đang viết, và bỏ lượt xác nhận cuối khi việc đơn giản.
+- Đo giọng đọc trên máy bạn: `cargo run --release -p oi-core --example try_voice`.
 - Mọi model đều đi qua cùng luật hỏi trước. Công cụ riêng của Claude Code bị tắt; Codex chạy ở chế độ chỉ đọc.
 - Không có OpenCode, Cursor, Kiro như BUADive, vì các CLI này có thể tự chạy lệnh trên máy mà không qua luật của Lee.
 
@@ -116,7 +119,7 @@ Trong 3 giây hãy chuyển sang cửa sổ cần thử. Cách này cho biết L
 | `crates/core/src/local.rs` | Chọn làm ngay hay gửi Gemini |
 | `crates/core/src/mind.rs` | Nối các model ngoài Gemini Live |
 | `crates/core/src/agent.rs` | Vòng làm việc với các model đó |
-| `crates/core/src/voice.rs` | Đọc câu trả lời bằng giọng của máy |
+| `crates/core/src/voice.rs` | Đọc câu trả lời (VieNeu-TTS hoặc giọng macOS) |
 | `crates/core/src/tools.rs` | Công cụ của AI và mức rủi ro |
 | `crates/core/src/screen.rs` | Đọc cửa sổ, bấm, gõ, cuộn |
 | `crates/core/src/scroll.rs` | Cuộn êm |
@@ -125,6 +128,7 @@ Trong 3 giây hãy chuyển sang cửa sổ cần thử. Cách này cho biết L
 | `crates/core/src/apps.rs` | Hiểu tên app tiếng Việt. Thêm cách gọi mới vào `ALIASES` |
 | `crates/core/src/platform/` | Phần riêng từng hệ điều hành |
 | `vendor/buadive/` | Bốn crate của BUADive (MIT, © 2026 Ali Sharjeel) |
+| `vendor/vieneu/` | VieNeu-TTS-Rust (Apache 2.0) |
 | `vendor/tinyasr/` | TinyASR (Apache 2.0) |
 | `src-tauri/` | Cửa sổ, phím tắt, Keychain |
 | `src/` | Giao diện React, mic và loa |

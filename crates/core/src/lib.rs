@@ -6,7 +6,7 @@ pub mod consent;
 pub mod ears;
 pub mod local;
 pub mod mind;
-mod voice;
+pub mod voice;
 pub mod platform;
 pub mod screen;
 mod scroll;

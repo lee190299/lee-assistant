@@ -2,7 +2,8 @@
 mod settings;
 mod shell;
 
-use oi_core::{ears::Ears, local, mind::{self, EngineMind, Mind, MindBrain}, platform::{self, Platform}, screen::{Desktop, Screen}, session::{self, Confirmations, Input, SessionConfig, UiEvent}, sight::{self, GeminiBrain}, tools::Toolbox};
+use base64::Engine;
+use oi_core::{ears::Ears, local, mind::{self, EngineMind, Mind, MindBrain}, voice::{self, LeeVoice, Vieneu, Voice, VoiceInfo, VoiceState}, platform::{self, Platform}, screen::{Desktop, Screen}, session::{self, Confirmations, Input, SessionConfig, UiEvent}, sight::{self, GeminiBrain}, tools::Toolbox};
 use settings::Settings;
 use std::{path::PathBuf, sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex}, time::Duration};
 use tauri::{ipc::Channel, path::BaseDirectory, menu::{Menu, MenuItem}, tray::TrayIconBuilder, AppHandle, Emitter, Manager, State, WindowEvent};
@@ -27,6 +28,7 @@ struct AppState {
     hotkey_ok: Mutex<bool>,
     /// Nạp một lần, giữ lại cho các lần nghe sau.
     ears: tokio::sync::OnceCell<Ears>,
+    vieneu: std::sync::OnceLock<Arc<Vieneu>>,
 }
 
 impl AppState {
@@ -38,10 +40,15 @@ impl AppState {
             next: AtomicU64::default(),
             hotkey_ok: Mutex::default(),
             ears: tokio::sync::OnceCell::new(),
+            vieneu: std::sync::OnceLock::new(),
         }
     }
     fn tools(&self) -> Toolbox {
         Toolbox::new(self.platform.clone(), self.screen.clone())
+    }
+    fn vieneu(&self, app: &AppHandle) -> Result<Arc<Vieneu>, String> {
+        let home = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("voice");
+        Ok(self.vieneu.get_or_init(|| Vieneu::new(home)).clone())
     }
     async fn ears(&self, app: &AppHandle) -> Result<Ears, String> {
         self.ears.get_or_try_init(|| async {
@@ -197,6 +204,52 @@ async fn list_providers(live: bool) -> Vec<mind::Provider> {
     mind::providers(live).await
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceList {
+    voices: Vec<VoiceInfo>,
+    model: VoiceState,
+}
+
+#[tauri::command]
+fn list_voices(app: AppHandle, state: State<AppState>) -> Result<VoiceList, String> {
+    let vieneu = state.vieneu(&app)?;
+    Ok(VoiceList { voices: vieneu.voices()?, model: vieneu.state() })
+}
+
+#[derive(serde::Serialize)]
+struct Sample {
+    data: String,
+    rate: u32,
+}
+
+/// Nghe thử một giọng; chưa có model thì tải trước.
+#[tauri::command]
+async fn try_voice(app: AppHandle, name: String) -> Result<Sample, String> {
+    let vieneu = app.state::<AppState>().vieneu(&app)?;
+    if name != voice::SYSTEM {
+        vieneu.fetch().await;
+        match vieneu.state() {
+            VoiceState::Ready => {}
+            VoiceState::Failed { why } => return Err(format!("Chưa dùng được giọng VieNeu: {why}")),
+            _ => return Err("Đang tải giọng đọc, chờ chút nhé.".into()),
+        }
+    }
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    LeeVoice { vieneu, name }.speak("Chào bạn, mình là Lee. Mình giúp gì được cho bạn?", tx).await;
+    let mut sample = Sample { data: String::new(), rate: 0 };
+    let mut pcm = Vec::new();
+    while let Some(sound) = rx.recv().await {
+        sample.rate = sound.rate;
+        pcm.extend(sound.pcm);
+    }
+    if pcm.is_empty() {
+        return Err("Máy chưa có giọng tiếng Việt này.".into());
+    }
+    sample.data = base64::engine::general_purpose::STANDARD.encode(pcm);
+    Ok(sample)
+}
+
 /// Hỏi thử một câu với đúng lựa chọn đang hiện trên màn hình, kể cả khi chưa lưu.
 #[tauri::command]
 async fn test_provider(settings: Settings, key: String) -> Result<String, String> {
@@ -221,6 +274,14 @@ fn start_session(app: AppHandle, state: State<AppState>, events: Channel<UiEvent
         Err(e) => return Err(e),
     };
     // Trò chuyện và chơi game dùng hai kết nối riêng để không lẫn trí nhớ. CLI chỉ khởi động khi được gọi.
+    let vieneu = state.vieneu(&app)?;
+    if other && saved.voice != voice::SYSTEM {
+        let vieneu = vieneu.clone();
+        tauri::async_runtime::spawn(async move {
+            vieneu.fetch().await;
+            vieneu.warm();
+        });
+    }
     let minds = if other { Some((open_mind(&saved, None)?, open_mind(&saved, None)?)) } else { None };
     #[allow(unused_mut)]
     let mut endpoint = session::LIVE_URL.to_string();
@@ -241,6 +302,7 @@ fn start_session(app: AppHandle, state: State<AppState>, events: Channel<UiEvent
         confirm_within: Duration::from_secs(30),
         heard_locally: local_ears,
         mind: minds.as_ref().map(|(talk, _)| talk.clone() as Arc<dyn Mind>),
+        voice: Arc::new(LeeVoice { vieneu, name: saved.voice }),
     };
     let (input, input_rx) = mpsc::channel(128);
     let confirms = Arc::new(Confirmations::default());
@@ -333,7 +395,7 @@ fn main() {
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
-            get_info, reveal_app, request_access, reset_access, restart, copy_text, save_settings, save_api_key, list_providers, test_provider, start_session, stop_session, send_audio, send_text, answer_confirm
+            get_info, reveal_app, request_access, reset_access, restart, copy_text, save_settings, save_api_key, list_providers, test_provider, list_voices, try_voice, start_session, stop_session, send_audio, send_text, answer_confirm
         ])
         .setup(|app| {
             app.manage(AppState::new(app.handle().clone()));

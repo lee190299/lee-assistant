@@ -5,7 +5,7 @@ import { Audio, micError } from "./audio";
 type UiEvent =
   | { type: "connecting" | "listening" | "interrupted" | "turnComplete" }
   | { type: "ended"; reason: string | null; error: boolean }
-  | { type: "audio"; data: string }
+  | { type: "audio"; data: string; rate: number }
   | { type: "thinking"; on: boolean }
   | { type: "hearing"; text: string }
   | { type: "notice"; text: string; error: boolean }
@@ -75,7 +75,7 @@ export function useAssistant(halfDuplex: boolean) {
           case "listening":
             return setLive(e.type);
           case "audio":
-            return audio.current?.play(e.data);
+            return audio.current?.play(e.data, e.rate);
           case "interrupted":
             audio.current?.flush();
             return setItems(closeTexts);

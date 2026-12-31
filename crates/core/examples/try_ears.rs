@@ -19,7 +19,8 @@ async fn main() -> Result<(), String> {
             tokio::time::sleep_until((start + Duration::from_millis(80) * i as u32).into()).await; // đúng tốc độ nói thật
             let _ = ear.audio.send(chunk.to_vec());
             while let Ok(heard) = ear.heard.try_recv() {
-                let (kind, text) = match &heard { Heard::Partial(t) => ("  ", t), Heard::Final(t) => ("=>", t) };
+                if heard == Heard::Pause { println!("   {:+.2}s (ngừng nói)", start.elapsed().as_secs_f32() - speech); }
+                let (kind, text) = match &heard { Heard::Partial(t) => ("  ", t), Heard::Final(t) => ("=>", t), Heard::Pause => continue };
                 let job = quick(text, &[]).map(|q| format!("   [{} {}]", q.tool, q.args)).unwrap_or_default();
                 println!("{kind} {:+.2}s {text}{job}", start.elapsed().as_secs_f32() - speech);
             }

@@ -21,6 +21,8 @@ const MAX_ROUNDS: usize = 24;
 struct Reply {
     say: String,
     calls: Vec<Call>,
+    /// Các lệnh này là đủ, không cần xem kết quả.
+    done: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -48,12 +50,103 @@ pub(crate) fn system(cfg: &SessionConfig, tools: &Toolbox) -> String {
     format!(
         "{}\n\nCách trả lời: mỗi lượt chỉ trả về đúng MỘT đối tượng JSON, không thêm chữ nào bên ngoài:\n\
          {{\"say\":\"câu nói với người dùng\",\"calls\":[{{\"name\":\"open_app\",\"args\":{{\"name\":\"Zalo\"}}}}]}}\n\
-         - Cần làm việc: để say rỗng, điền calls. App chạy các lệnh theo thứ tự rồi gửi lại kết quả cho bạn ở lượt sau.\n\
+         - Luôn viết say trước calls. Trả lời ngắn, vì người dùng đang chờ nghe.\n\
+         - Cần làm việc: điền calls. App chạy các lệnh theo thứ tự rồi gửi lại kết quả cho bạn ở lượt sau.\n\
+         - Nếu các lệnh trong lượt này chắc chắn làm trọn yêu cầu và không cần xem kết quả (mở app, mở trang, tìm kiếm, âm lượng, cuộn…), thêm \"done\":true và để say là câu báo rất ngắn, như \"Em mở Zalo đây\". Đọc xong là kết thúc, chỉ khi có lỗi app mới hỏi lại bạn.\n\
+         - Nếu còn bước sau: để say rỗng, không có done.\n\
          - Gộp nhiều lệnh vào một lượt khi lệnh sau không cần nhìn kết quả lệnh trước. Bấm nút theo mã thì phải có mã từ kết quả mới nhất.\n\
          - Xong việc hoặc chỉ trò chuyện: điền say, để calls rỗng. say được đọc thành tiếng nên không dùng ký hiệu, đường dẫn hay danh sách.\n\
          - Bạn chỉ có các lệnh dưới đây; không dùng công cụ nào khác của mình.\n\nCác lệnh:{list}",
         instructions(cfg, tools)
     )
+}
+
+/// Đọc lần lượt từng câu, trong lúc model viết tiếp và các lệnh vẫn chạy.
+struct Mouth {
+    ui: Ui,
+    lines: mpsc::UnboundedSender<String>,
+    started: AtomicBool,
+    reader: Abort,
+}
+
+impl Mouth {
+    fn open(agent: &Agent) -> Self {
+        let (lines, mut rx) = mpsc::unbounded_channel::<String>();
+        let (ui, voice) = (agent.ui.clone(), agent.cfg.voice.clone());
+        let reader = Abort(tokio::spawn({
+            let ui = ui.clone();
+            async move {
+                while let Some(line) = rx.recv().await {
+                    let (tx, mut sounds) = mpsc::unbounded_channel::<voice::Sound>();
+                    let play = async {
+                        while let Some(s) = sounds.recv().await {
+                            ui(UiEvent::Audio { data: base64::engine::general_purpose::STANDARD.encode(&s.pcm), rate: s.rate });
+                        }
+                    };
+                    tokio::join!(voice.speak(&line, tx), play);
+                }
+            }
+        }));
+        Self { ui, lines, started: AtomicBool::new(false), reader }
+    }
+
+    fn say(&self, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        let gap = if self.started.swap(true, Relaxed) { " " } else { "" };
+        (self.ui)(UiEvent::AssistantText { text: format!("{gap}{text}") });
+        let _ = self.lines.send(text.into());
+    }
+
+    /// Chờ đọc hết những gì đã đưa.
+    async fn finish(self) {
+        let Self { lines, mut reader, .. } = self;
+        drop(lines);
+        let _ = (&mut reader.0).await;
+    }
+}
+
+/// Câu trả lời đang viết dở.
+#[derive(Default)]
+struct Live {
+    raw: String,
+    /// Số byte của `say` đã đưa đi đọc.
+    said: usize,
+}
+
+impl Live {
+    fn push(&mut self, text: &str, mouth: &Mouth) {
+        self.raw.push_str(text);
+        let Some(say) = partial_say(&self.raw) else { return };
+        while let Some(end) = say.get(self.said..).and_then(voice::first_sentence) {
+            mouth.say(&say[self.said..self.said + end]);
+            self.said += end;
+        }
+    }
+}
+
+/// Giá trị của "say" trong JSON chưa viết xong.
+fn partial_say(raw: &str) -> Option<String> {
+    let at = raw.find('{')?;
+    let rest = raw[at + 1..].trim_start().strip_prefix("\"say\"")?.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+    // Tìm dấu nháy đóng, hoặc cắt trước ký tự thoát còn dở.
+    let (mut end, mut chars) = (0, rest.char_indices());
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' => break,
+            '\\' => {
+                let Some((j, e)) = chars.next() else { break };
+                let len = if e == 'u' { 5 } else { e.len_utf8() };
+                if rest.len() < j + len { break; }
+                if e == 'u' { chars.nth(3); }
+                end = j + len;
+            }
+            _ => end = i + c.len_utf8(),
+        }
+    }
+    serde_json::from_str(&format!("\"{}\"", &rest[..end])).ok()
 }
 
 struct Sight {
@@ -183,10 +276,13 @@ impl Agent {
 
     async fn converse(self: &Arc<Self>, mut prompt: String) -> Res {
         let mut retried = false;
+        let mouth = Mouth::open(self);
         for _ in 0..MAX_ROUNDS {
+            let live = Mutex::new(Live::default());
             let raw = {
                 let _thinking = Thinking::new(&self.ui);
-                self.mind.turn(&self.system, &prompt, None, self.fresh.load(Relaxed)).await?
+                let on_text = |text: &str| live.lock().unwrap().push(text, &mouth);
+                self.mind.turn_live(&self.system, &prompt, self.fresh.load(Relaxed), &on_text).await?
             };
             self.fresh.store(false, Relaxed);
             let reply = match first_json::<Reply>(&raw) {
@@ -197,36 +293,30 @@ impl Agent {
                     continue;
                 }
                 None if raw.contains('{') => return Err("Model trả lời không đúng dạng. Hãy thử model khác.".into()),
-                None => Reply { say: raw, calls: Vec::new() }, // model quên khung, nhưng vẫn là lời đáp
+                None => Reply { say: raw, ..Default::default() }, // model quên khung, nhưng vẫn là lời đáp
             };
-            if !reply.say.trim().is_empty() {
-                self.say(reply.say.trim()).await;
-            }
-            if reply.calls.is_empty() {
-                return Ok(());
-            }
+            // Phần chưa kịp đọc lúc model đang viết.
+            let said = live.into_inner().unwrap().said;
+            mouth.say(reply.say.get(said..).unwrap_or_default());
             let mut results = String::from("Kết quả các lệnh:");
+            let mut failed = false;
             for call in &reply.calls {
                 let (ok, message) = self.call(call).await;
                 results.push_str(&format!("\n[{}] {}: {message}", if ok { "ok" } else { "LỖI" }, call.name));
                 if !ok {
                     results.push_str("\nCác lệnh sau lệnh này chưa chạy.");
+                    failed = true;
                     break;
                 }
+            }
+            if reply.calls.is_empty() || (reply.done && !failed) {
+                mouth.finish().await;
+                (self.ui)(UiEvent::TurnComplete);
+                return Ok(());
             }
             prompt = results;
         }
         Err("Đã làm quá nhiều bước mà chưa xong nên dừng lại. Hãy chia nhỏ yêu cầu.".into())
-    }
-
-    async fn say(&self, text: &str) {
-        (self.ui)(UiEvent::AssistantText { text: text.into() });
-        if let Some(pcm) = voice::speak(text).await {
-            for part in pcm.chunks(24_000) {
-                (self.ui)(UiEvent::Audio { data: base64::engine::general_purpose::STANDARD.encode(part) });
-            }
-        }
-        (self.ui)(UiEvent::TurnComplete);
     }
 
     async fn call(self: &Arc<Self>, call: &Call) -> (bool, String) {
@@ -270,3 +360,23 @@ impl Agent {
 }
 
 type Res = Result<(), String>;
+
+#[cfg(test)]
+mod tests {
+    use super::partial_say;
+
+    #[test]
+    fn reads_a_reply_while_it_is_being_written() {
+        let whole = r#"{"say":"Dạ \"được\" ạ.\nXong \u00e0","calls":[]}"#;
+        assert_eq!(partial_say(whole).as_deref(), Some("Dạ \"được\" ạ.\nXong à"));
+        // Cắt ở đâu cũng không hỏng, và chỉ dài thêm chứ không đổi.
+        let mut before = String::new();
+        for (i, _) in whole.char_indices() {
+            if let Some(now) = partial_say(&whole[..i]) {
+                assert!(now.starts_with(&before), "{now:?} {before:?}");
+                before = now;
+            }
+        }
+        assert_eq!(partial_say(r#"{"calls":[]"#), None);
+    }
+}

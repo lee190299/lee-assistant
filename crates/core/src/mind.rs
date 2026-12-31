@@ -3,7 +3,7 @@
 use crate::sight::{Brain, BrainError, Move};
 use async_trait::async_trait;
 use buadive_core::{ByokConfig, ProviderKind, ReasoningEffort};
-use buadive_providers::{discovery, types::{ChatImage, ProviderStatus, TurnRequest}, ProviderEngine};
+use buadive_providers::{discovery, types::{ChatImage, ProviderStatus, TurnDelta, TurnRequest}, ProviderEngine};
 use serde::{de::DeserializeOwned, Serialize};
 use std::{sync::{atomic::{AtomicU32, Ordering}, Arc, OnceLock}, time::Duration};
 
@@ -11,6 +11,10 @@ use std::{sync::{atomic::{AtomicU32, Ordering}, Arc, OnceLock}, time::Duration};
 #[async_trait]
 pub trait Mind: Send + Sync {
     async fn turn(&self, system: &str, prompt: &str, jpeg: Option<&str>, fresh: bool) -> Result<String, String>;
+    /// Như `turn`, nhưng báo ngay từng mẩu chữ khi model đang viết.
+    async fn turn_live(&self, system: &str, prompt: &str, fresh: bool, _on_text: &(dyn Fn(&str) + Send + Sync)) -> Result<String, String> {
+        self.turn(system, prompt, None, fresh).await
+    }
     /// Khởi động trước để câu đầu tiên không phải chờ.
     async fn warm(&self, _system: &str) {}
     /// Bỏ lượt đang chờ.
@@ -159,6 +163,29 @@ impl EngineMind {
         }
     }
 
+    async fn ask(
+        &self, system: &str, prompt: &str, jpeg: Option<&str>, fresh: bool, live: Option<tokio::sync::mpsc::UnboundedSender<TurnDelta>>,
+    ) -> Result<String, String> {
+        if let Some(why) = self.blocked.get() {
+            return Err(why.clone());
+        }
+        let request = TurnRequest {
+            system_prompt: system.into(),
+            prompt: prompt.into(),
+            images: jpeg.map(|d| ChatImage { mime_type: "image/jpeg".into(), base64_data: d.into() }).into_iter().collect(),
+            model: self.model.clone(),
+            effort: ReasoningEffort::Low,
+            codex_fast: false,
+            new_session: fresh,
+        };
+        let reply = tokio::time::timeout(Duration::from_secs(90), self.engine.send_turn(&self.kind, &self.byok, &request, live)).await;
+        match reply {
+            Ok(Ok(r)) => Ok(r.raw_text),
+            Ok(Err(e)) => Err(explain(&self.kind, &format!("{e:#}"))),
+            Err(_) => Err(explain(&self.kind, "timed out")),
+        }
+    }
+
     /// Tắt các CLI đang chạy nền.
     pub async fn close(&self) {
         self.engine.shutdown_all().await;
@@ -189,24 +216,17 @@ fn explain(kind: &ProviderKind, error: &str) -> String {
 #[async_trait]
 impl Mind for EngineMind {
     async fn turn(&self, system: &str, prompt: &str, jpeg: Option<&str>, fresh: bool) -> Result<String, String> {
-        if let Some(why) = self.blocked.get() {
-            return Err(why.clone());
-        }
-        let request = TurnRequest {
-            system_prompt: system.into(),
-            prompt: prompt.into(),
-            images: jpeg.map(|d| ChatImage { mime_type: "image/jpeg".into(), base64_data: d.into() }).into_iter().collect(),
-            model: self.model.clone(),
-            effort: ReasoningEffort::Low,
-            codex_fast: false,
-            new_session: fresh,
+        self.ask(system, prompt, jpeg, fresh, None).await
+    }
+
+    async fn turn_live(&self, system: &str, prompt: &str, fresh: bool, on_text: &(dyn Fn(&str) + Send + Sync)) -> Result<String, String> {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let reading = async {
+            while let Some(delta) = rx.recv().await {
+                if let TurnDelta::Text(text) = delta { on_text(&text); }
+            }
         };
-        let reply = tokio::time::timeout(Duration::from_secs(90), self.engine.send_turn(&self.kind, &self.byok, &request, None)).await;
-        match reply {
-            Ok(Ok(r)) => Ok(r.raw_text),
-            Ok(Err(e)) => Err(explain(&self.kind, &format!("{e:#}"))),
-            Err(_) => Err(explain(&self.kind, "timed out")),
-        }
+        tokio::join!(self.ask(system, prompt, None, fresh, Some(tx)), reading).0
     }
 
     async fn warm(&self, system: &str) {

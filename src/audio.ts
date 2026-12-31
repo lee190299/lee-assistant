@@ -1,7 +1,6 @@
 import { decodePcm16, Downsampler, encodePcm16 } from "./pcm";
 
 const SEND_RATE = 16000;
-const PLAY_RATE = 24000;
 const CHUNK = SEND_RATE * 0.08;
 
 export class Audio {
@@ -70,11 +69,11 @@ export class Audio {
     }
   }
 
-  play(base64: string) {
+  play(base64: string, rate: number) {
     if (this.closed) return;
     const samples = decodePcm16(base64);
     if (!samples.length) return;
-    const buffer = this.context.createBuffer(1, samples.length, PLAY_RATE);
+    const buffer = this.context.createBuffer(1, samples.length, rate);
     buffer.copyToChannel(samples, 0);
     const node = this.context.createBufferSource();
     node.buffer = buffer;

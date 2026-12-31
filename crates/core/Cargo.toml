@@ -1,6 +1,6 @@
 [package]
 name = "oi-core"
-version = "0.5.1"
+version = "0.6.0"
 edition = "2021"
 
 [dependencies]
@@ -16,6 +16,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "nat
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 strsim = "0.11"
+rand = "0.8"
 tinyasr = { path = "../../vendor/tinyasr" }
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
@@ -26,3 +27,7 @@ url = "2"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-foundation.workspace = true
 objc2-core-graphics.workspace = true
+vieneu-tts = { path = "../../vendor/vieneu/crates/vieneu-tts", features = ["accelerate"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+vieneu-tts = { path = "../../vendor/vieneu/crates/vieneu-tts" }

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "src-tauri", "vendor/buadive/crates/buadive-core", "vendor/buadive/crates/buadive-uia", "vendor/buadive/crates/buadive-cursor", "vendor/buadive/crates/buadive-providers", "vendor/tinyasr"]
+members = ["crates/core", "src-tauri", "vendor/buadive/crates/buadive-core", "vendor/buadive/crates/buadive-uia", "vendor/buadive/crates/buadive-cursor", "vendor/buadive/crates/buadive-providers", "vendor/tinyasr", "vendor/vieneu/crates/vieneu-tts", "vendor/vieneu/crates/sea-g2p"]
 
 # Dùng bởi các crate trong vendor/.
 [workspace.package]
@@ -62,4 +62,10 @@ buadive-providers = { path = "vendor/buadive/crates/buadive-providers" }
 
 # Model nghe quá chậm nếu biên dịch không tối ưu.
 [profile.dev.package.tinyasr]
+opt-level = 3
+[profile.dev.package.vieneu-tts]
+opt-level = 3
+[profile.dev.package.candle-core]
+opt-level = 3
+[profile.dev.package.gemm]
 opt-level = 3

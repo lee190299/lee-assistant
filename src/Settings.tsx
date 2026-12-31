@@ -1,8 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
+import { Audio } from "./audio";
 
 export type Info = {
-  settings: { model: string; visionModel: string; halfDuplex: boolean; localEars: boolean; provider: string; providerModel: string; baseUrl: string };
+  settings: { model: string; visionModel: string; halfDuplex: boolean; localEars: boolean; provider: string; providerModel: string; baseUrl: string; voice: string };
   models: string[];
   visionModels: string[];
   hasKey: boolean;
@@ -28,6 +29,7 @@ type Provider = {
   why: string;
   todo: string;
 };
+type VoiceList = { voices: { id: string; label: string }[]; model: { state: "missing" | "downloading" | "ready" | "failed"; why?: string } };
 export const ready = (i: Info) => i.hasKey || i.settings.localEars || i.settings.provider !== "gemini";
 
 export function Settings({ info, onClose, onSaved }: { info: Info; onClose: () => void; onSaved: () => Promise<Info> }) {
@@ -36,6 +38,8 @@ export function Settings({ info, onClose, onSaved }: { info: Info; onClose: () =
   const [error, setError] = useState(info.keyError);
 
   const [providers, setProviders] = useState<Provider[]>([]);
+  const [voices, setVoices] = useState<VoiceList | null>(null);
+  const [heard, setHeard] = useState<{ text: string; state: "busy" | "ok" | "failed" } | null>(null);
   const [checked, setChecked] = useState(false);
   const [test, setTest] = useState<{ text: string; state: "busy" | "ok" | "failed" } | null>(null);
 
@@ -47,6 +51,22 @@ export function Settings({ info, onClose, onSaved }: { info: Info; onClose: () =
     setChecked(true);
   }, []);
   useEffect(() => void look().catch((e) => setError(String(e))), [look]);
+
+  useEffect(() => void invoke<VoiceList>("list_voices").then(setVoices).catch((e) => setError(String(e))), []);
+  const hear = async () => {
+    // Mở trong lúc bấm nút để WebKit cho phát tiếng.
+    const audio = await Audio.open({ mic: false, onChunk: () => {}, onLevel: () => {}, onSpeaking: (on) => { if (!on) audio.close(); } });
+    setHeard({ text: voices?.model.state === "ready" || settings.voice === "system" ? "Đang đọc…" : "Đang tải giọng đọc, khoảng 186 MB…", state: "busy" });
+    try {
+      const { data, rate } = await invoke<{ data: string; rate: number }>("try_voice", { name: settings.voice });
+      audio.play(data, rate);
+      setHeard(null);
+    } catch (e) {
+      audio.close();
+      setHeard({ text: String(e), state: "failed" });
+    }
+    void invoke<VoiceList>("list_voices").then(setVoices);
+  };
 
   const gemini = settings.provider === "gemini";
   const chosen = providers.find((p) => p.id === settings.provider);
@@ -165,6 +185,23 @@ export function Settings({ info, onClose, onSaved }: { info: Info; onClose: () =
             <div className="test">
               <button type="button" disabled={test?.state === "busy"} onClick={() => void tryIt()}>Thử kết nối</button>
               {test && <span className={test.state} role="status">{test.text}</span>}
+            </div>
+            <label>
+              Giọng đọc
+              <select value={settings.voice} onChange={(e) => change({ voice: e.target.value })}>
+                {voices?.voices.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
+                <option value="system">Giọng của macOS</option>
+              </select>
+              {settings.voice !== "system" && voices && voices.model.state !== "ready" && (
+                <small>
+                  {voices.model.state === "downloading" ? "Đang tải giọng VieNeu-TTS. " : voices.model.state === "failed" ? `Lần trước bị lỗi: ${voices.model.why} ` : "VieNeu-TTS cần tải khoảng 186 MB một lần khi dùng lần đầu. "}
+                  Trong lúc chờ, Lee dùng giọng của macOS.
+                </small>
+              )}
+            </label>
+            <div className="test">
+              <button type="button" disabled={heard?.state === "busy"} onClick={() => void hear()}>Nghe thử</button>
+              {heard && <span className={heard.state} role="status">{heard.text}</span>}
             </div>
           </>
         )}

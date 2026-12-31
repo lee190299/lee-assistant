@@ -167,6 +167,11 @@ impl<'m> Session<'m> {
         self.m.code(self.lang)
     }
 
+    /// (Lee) Seconds of silence since the last speech, by the VAD.
+    pub fn quiet(&self) -> f32 {
+        self.quiet as f32 * FR as f32 / SR as f32
+    }
+
     /// Feed 16 kHz audio (any length); returns what changed.
     pub fn push(&mut self, x: &[f32]) -> Vec<Event> {
         let m = self.m;

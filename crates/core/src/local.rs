@@ -13,7 +13,7 @@ use tokio::{sync::mpsc, task::{AbortHandle, JoinSet}, time::Instant};
 use tokio_util::sync::CancellationToken;
 
 /// Khi còn đang nói, câu dở đổi khoảng 0,4 giây một lần. Đứng yên lâu hơn thế thì lệnh đã trọn,
-/// khỏi chờ model chốt câu (mất 1,5 đến 2 giây).
+/// khỏi chờ chốt câu.
 const SETTLED: Duration = Duration::from_millis(550);
 
 struct Cloud {
@@ -116,6 +116,8 @@ pub async fn run(
                             .map(|_| (text, Instant::now() + SETTLED));
                     }
                 }
+                // Hết tiếng là đủ biết lệnh ngắn đã trọn, khỏi chờ thêm.
+                Some(Heard::Pause) => if let Some((_, at)) = &mut waiting { *at = Instant::now(); },
                 Some(Heard::Final(text)) => {
                     last_activity = Instant::now();
                     waiting = None;

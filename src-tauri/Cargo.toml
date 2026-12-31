@@ -1,12 +1,13 @@
 [package]
 name = "oi"
-version = "0.5.1"
+version = "0.6.0"
 edition = "2021"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+base64 = "0.22"
 chrono = "0.4"
 oi-core = { path = "../crates/core" }
 serde = { version = "1", features = ["derive"] }

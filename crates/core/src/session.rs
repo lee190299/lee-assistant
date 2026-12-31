@@ -1,5 +1,5 @@
 //! Một phiên trò chuyện bằng giọng nói qua Gemini Live (WebSocket).
-use crate::{commands::is_stop, mind::Mind, platform::Res, tools::{Action, Toolbox}};
+use crate::{commands::is_stop, mind::Mind, voice::Voice, platform::Res, tools::{Action, Toolbox}};
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -23,6 +23,8 @@ pub struct SessionConfig {
     pub heard_locally: bool,
     /// Model thay cho Gemini Live trong chế độ nghe trên máy.
     pub mind: Option<Arc<dyn Mind>>,
+    /// Giọng đọc cho model đó.
+    pub voice: Arc<dyn Voice>,
 }
 
 #[derive(Debug)]
@@ -40,7 +42,8 @@ pub enum UiEvent {
     Connecting,
     Listening,
     Ended { reason: Option<String>, error: bool },
-    Audio { data: String },
+    /// PCM 16-bit mono, base64.
+    Audio { data: String, rate: u32 },
     Interrupted,
     UserText { text: String },
     AssistantText { text: String },
@@ -277,7 +280,7 @@ impl Session {
             for part in content["modelTurn"]["parts"].as_array().into_iter().flatten() {
                 if let Some(data) = part["inlineData"]["data"].as_str() {
                     active = true;
-                    (self.ui)(UiEvent::Audio { data: data.into() });
+                    (self.ui)(UiEvent::Audio { data: data.into(), rate: 24_000 });
                 }
             }
             if content["turnComplete"] == true || content["modelTurn"].is_object() || content["outputTranscription"].is_object() {

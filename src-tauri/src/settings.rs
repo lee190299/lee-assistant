@@ -21,6 +21,8 @@ pub struct Settings {
     pub provider_model: String,
     /// Địa chỉ của API kiểu OpenAI. Bỏ trống là OpenAI.
     pub base_url: String,
+    /// Giọng VieNeu-TTS đọc câu trả lời của các model đó, hoặc "system" là giọng macOS.
+    pub voice: String,
 }
 
 impl Settings {
@@ -34,7 +36,7 @@ pub const GEMINI: &str = "gemini";
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { model: MODELS[0].into(), vision_model: VISION_MODELS[0].into(), half_duplex: false, local_ears: true, provider: GEMINI.into(), provider_model: String::new(), base_url: String::new() }
+        Self { model: MODELS[0].into(), vision_model: VISION_MODELS[0].into(), half_duplex: false, local_ears: true, provider: GEMINI.into(), provider_model: String::new(), base_url: String::new(), voice: "hai_dang".into() }
     }
 }
 
@@ -59,6 +61,9 @@ pub fn save(dir: &Path, settings: &Settings) -> Result<(), String> {
         return Err("Tên model không đúng dạng".into());
     }
     mind::check_base_url(&settings.base_url)?;
+    if settings.voice.len() > 40 || !settings.voice.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err("Giọng đọc không đúng".into());
+    }
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let json = serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?;
     std::fs::write(dir.join("settings.json"), json).map_err(|e| e.to_string())
