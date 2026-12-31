@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "src-tauri", "vendor/buadive/crates/buadive-core", "vendor/buadive/crates/buadive-uia", "vendor/buadive/crates/buadive-cursor"]
+members = ["crates/core", "src-tauri", "vendor/buadive/crates/buadive-core", "vendor/buadive/crates/buadive-uia", "vendor/buadive/crates/buadive-cursor", "vendor/tinyasr"]
 
 # Dùng bởi các crate trong vendor/.
 [workspace.package]
@@ -56,3 +56,7 @@ dispatch2 = "0.3"
 buadive-core = { path = "vendor/buadive/crates/buadive-core" }
 buadive-uia = { path = "vendor/buadive/crates/buadive-uia" }
 buadive-cursor = { path = "vendor/buadive/crates/buadive-cursor" }
+
+# Model nghe quá chậm nếu biên dịch không tối ưu.
+[profile.dev.package.tinyasr]
+opt-level = 3

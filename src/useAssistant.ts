@@ -6,6 +6,8 @@ type UiEvent =
   | { type: "connecting" | "listening" | "interrupted" | "turnComplete" }
   | { type: "ended"; reason: string | null; error: boolean }
   | { type: "audio"; data: string }
+  | { type: "hearing"; text: string }
+  | { type: "notice"; text: string; error: boolean }
   | { type: "userText" | "assistantText"; text: string }
   | { type: "confirm" | "toolStarted"; id: number; label: string }
   | { type: "toolProgress"; id: number; message: string }
@@ -29,6 +31,7 @@ export function useAssistant(halfDuplex: boolean) {
   const [live, setLive] = useState<"off" | "connecting" | "listening">("off");
   const [speaking, setSpeaking] = useState(false);
   const [level, setLevel] = useState(0);
+  const [hearing, setHearing] = useState("");
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
   const [confirms, setConfirms] = useState<{ id: number; label: string }[]>([]);
   const audio = useRef<Audio | null>(null);
@@ -45,6 +48,7 @@ export function useAssistant(halfDuplex: boolean) {
     setLive("off");
     setSpeaking(false);
     setLevel(0);
+    setHearing("");
     setConfirms([]);
     setItems((all) =>
       closeTexts(all).map((i) => (i.kind === "tool" && i.state === "running" ? { ...i, state: "failed", message: "Đã dừng" } : i)),
@@ -74,7 +78,12 @@ export function useAssistant(halfDuplex: boolean) {
             return setItems(closeTexts);
           case "turnComplete":
             return setItems(closeTexts);
+          case "hearing":
+            return setHearing(e.text);
+          case "notice":
+            return setNotice({ text: e.text, error: e.error });
           case "userText":
+            setNotice(null);
             return setItems((all) => addText(all, "user", e.text));
           case "assistantText":
             return setItems((all) => addText(all, "assistant", e.text));
@@ -147,5 +156,5 @@ export function useAssistant(halfDuplex: boolean) {
   }, []);
 
   const phase: Phase = live === "listening" && speaking ? "speaking" : live;
-  return { items, phase, level, notice, confirms, start, stop, sendText, answer };
+  return { items, phase, level, hearing, notice, confirms, start, stop, sendText, answer };
 }

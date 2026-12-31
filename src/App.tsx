@@ -26,7 +26,7 @@ export function App() {
     return next;
   }, []);
   useEffect(() => {
-    void reload().then((i) => setShowSettings(!i.hasKey));
+    void reload().then((i) => setShowSettings(!i.hasKey && !i.settings.localEars));
   }, [reload]);
 
   // Người dùng cấp quyền ở Cài đặt hệ thống rồi quay lại đây.
@@ -56,7 +56,7 @@ export function App() {
   const log = useRef<HTMLDivElement>(null);
   useEffect(() => {
     log.current?.scrollTo({ top: log.current.scrollHeight });
-  }, [a.items, a.confirms]);
+  }, [a.items, a.confirms, a.hearing]);
 
   const send = (text: string) => {
     const clean = text.trim();
@@ -67,7 +67,7 @@ export function App() {
 
   const copyLog = () => {
     const lines = a.items.map((i) => (i.kind === "tool" ? `[${i.state}] ${i.label}${i.message ? ` → ${i.message}` : ""}` : `${i.kind}: ${i.text}`));
-    const head = info && `Lee ${info.version}, ${info.platform} ${info.osVersion}, Trợ năng: ${info.screenAccess}, Ghi màn hình: ${info.sightAccess}, ${info.settings.model}`;
+    const head = info && `Lee ${info.version}, ${info.platform} ${info.osVersion}, Trợ năng: ${info.screenAccess}, Ghi màn hình: ${info.sightAccess}, ${info.settings.localEars ? "nghe trên máy" : "Gemini nghe"}, ${info.settings.model}`;
     void invoke("copy_text", { text: [head, a.notice?.text, ...lines].filter(Boolean).join("\n") }).then(() => setCopied(true));
   };
 
@@ -108,6 +108,7 @@ export function App() {
             <p key={i} className={item.kind}>{item.text}</p>
           ),
         )}
+        {a.hearing && <p className="user hearing" aria-hidden>{a.hearing}</p>}
       </div>
 
       {a.confirms.map((c) => (

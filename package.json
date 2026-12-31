@@ -1,12 +1,13 @@
 {
   "name": "oi-assistant",
   "private": true,
-  "version": "0.3.3",
+  "version": "0.4.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc --noEmit && vite build",
-    "test": "vitest run && cargo test -p oi-core",
+    "models": "node scripts/fetch-models.mjs",
+    "dev": "npm run models && vite",
+    "build": "npm run models && tsc --noEmit && vite build",
+    "test": "npm run models && vitest run && cargo test -p oi-core",
     "tauri": "tauri",
     "mac": "bash scripts/mac.sh"
   },

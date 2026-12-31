@@ -2,10 +2,10 @@
 mod settings;
 mod shell;
 
-use oi_core::{platform::{self, Platform}, screen::{Desktop, Screen}, session::{self, Confirmations, Input, SessionConfig, UiEvent}, sight::{self, GeminiBrain}, tools::Toolbox};
+use oi_core::{ears::Ears, local, platform::{self, Platform}, screen::{Desktop, Screen}, session::{self, Confirmations, Input, SessionConfig, UiEvent}, sight::{self, GeminiBrain}, tools::Toolbox};
 use settings::Settings;
 use std::{path::PathBuf, sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex}, time::Duration};
-use tauri::{ipc::Channel, menu::{Menu, MenuItem}, tray::TrayIconBuilder, AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::{ipc::Channel, path::BaseDirectory, menu::{Menu, MenuItem}, tray::TrayIconBuilder, AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -25,6 +25,8 @@ struct AppState {
     running: Mutex<Option<Running>>,
     next: AtomicU64,
     hotkey_ok: Mutex<bool>,
+    /// Nạp một lần, giữ lại cho các lần nghe sau.
+    ears: tokio::sync::OnceCell<Ears>,
 }
 
 impl AppState {
@@ -35,10 +37,17 @@ impl AppState {
             running: Mutex::default(),
             next: AtomicU64::default(),
             hotkey_ok: Mutex::default(),
+            ears: tokio::sync::OnceCell::new(),
         }
     }
     fn tools(&self) -> Toolbox {
         Toolbox::new(self.platform.clone(), self.screen.clone())
+    }
+    async fn ears(&self, app: &AppHandle) -> Result<Ears, String> {
+        self.ears.get_or_try_init(|| async {
+            let dir = app.path().resolve("models", BaseDirectory::Resource).map_err(|e| e.to_string())?;
+            tauri::async_runtime::spawn_blocking(move || Ears::load(&dir)).await.map_err(|e| e.to_string())?
+        }).await.cloned()
     }
     fn stop(&self) -> bool {
         self.running.lock().unwrap().take().map(|r| r.stop.cancel()).is_some()
@@ -174,8 +183,14 @@ fn save_api_key(key: String) -> Result<(), String> {
 
 #[tauri::command]
 fn start_session(app: AppHandle, state: State<AppState>, events: Channel<UiEvent>) -> Result<(), String> {
-    let api_key = settings::api_key()?.ok_or("Chưa có API key Gemini. Hãy nhập trong Cài đặt.")?;
     let saved = settings::load(&config_dir(&app)?);
+    let local_ears = saved.local_ears;
+    let api_key = match settings::api_key() {
+        Ok(Some(key)) => key,
+        _ if local_ears => String::new(), // lệnh ngắn vẫn chạy được
+        Ok(None) => return Err("Chưa có API key Gemini. Hãy nhập trong Cài đặt.".into()),
+        Err(e) => return Err(e),
+    };
     #[allow(unused_mut)]
     let mut endpoint = session::LIVE_URL.to_string();
     #[cfg(debug_assertions)] // chỉ để thử với máy chủ giả
@@ -190,6 +205,7 @@ fn start_session(app: AppHandle, state: State<AppState>, events: Channel<UiEvent
         now: chrono::Local::now().format("%H:%M, ngày %d/%m/%Y").to_string(),
         idle_after: Duration::from_secs(60),
         confirm_within: Duration::from_secs(30),
+        heard_locally: local_ears,
     };
     let (input, input_rx) = mpsc::channel(128);
     let confirms = Arc::new(Confirmations::default());
@@ -203,8 +219,16 @@ fn start_session(app: AppHandle, state: State<AppState>, events: Channel<UiEvent
     });
     let tools = state.tools().with_brain(Arc::new(brain));
     tauri::async_runtime::spawn(async move {
-        session::run(cfg, tools, ui, input_rx, confirms, stop).await;
         let state = app.state::<AppState>();
+        if local_ears {
+            ui(UiEvent::Connecting);
+            match state.ears(&app).await {
+                Ok(ears) => local::run_with_ears(cfg, tools, ui, input_rx, confirms, stop, ears).await,
+                Err(e) => ui(UiEvent::Ended { reason: Some(e), error: true }),
+            }
+        } else {
+            session::run(cfg, tools, ui, input_rx, confirms, stop).await;
+        }
         let mut running = state.running.lock().unwrap();
         if running.as_ref().is_some_and(|r| r.id == id) {
             *running = None;

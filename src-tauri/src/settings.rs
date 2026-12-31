@@ -13,11 +13,13 @@ pub struct Settings {
     pub vision_model: String,
     /// Tạm ngắt mic khi trợ lý nói, dành cho loa ngoài bị vọng tiếng.
     pub half_duplex: bool,
+    /// Nghe bằng TinyASR trên máy; chỉ câu phức tạp mới gửi chữ cho Gemini.
+    pub local_ears: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { model: MODELS[0].into(), vision_model: VISION_MODELS[0].into(), half_duplex: false }
+        Self { model: MODELS[0].into(), vision_model: VISION_MODELS[0].into(), half_duplex: false, local_ears: true }
     }
 }
 

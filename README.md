@@ -1,6 +1,6 @@
 # Lee: trợ lý giọng nói tiếng Việt
 
-Bản 0.3: nói một câu, Lee mở app, đọc các nút trên cửa sổ, rồi bấm, gõ, cuộn, chờ và trả lời bằng giọng.
+Bản 0.4: nói một câu, Lee mở app, đọc các nút trên cửa sổ, rồi bấm, gõ, cuộn, chờ và trả lời bằng giọng.
 Với game và app tự vẽ giao diện, Lee nhìn ảnh cửa sổ rồi tự thao tác.
 macOS là nền tảng chính. Mã cho Windows đã có nhưng chưa chạy thử trên máy Windows.
 
@@ -22,7 +22,7 @@ npm run mac
 
 Lệnh này build, chép `Lee.app` vào Applications rồi mở lên. Lần đầu:
 
-1. Dán API key Gemini vào màn hình Cài đặt (tạo tại aistudio.google.com).
+1. Mở Cài đặt, dán API key Gemini (tạo tại aistudio.google.com). Bỏ qua cũng được nếu chỉ dùng lệnh ngắn.
 2. Cũng ở Cài đặt, cấp hai quyền rồi bấm "Mở lại Lee":
    - **Trợ năng**: để bấm, gõ, cuộn trong app khác.
      Từ macOS 27.3, Apple bỏ hộp thoại xin quyền này và đổi tên trang thành "System & App Protection Override":
@@ -39,6 +39,21 @@ tự dùng nó để ký và quyền được giữ nguyên qua các lần build
 **Lệnh nào sai?** Bấm "Chép nhật ký" ở góc trên app rồi dán vào chỗ báo lỗi. Nhật ký có lời nói, tên việc đã làm và nội dung đã nhập.
 
 Khi sửa code: `npm run tauri dev` (quyền lúc này tính cho Terminal). Kiểm thử: `npm test`.
+
+## Lee nghe bằng gì
+
+Mặc định Lee nghe ngay trên máy bằng [TinyASR](https://github.com/dkaraush/tinyasr) (khoảng 39 MB, tự tải lúc build, chạy bằng CPU):
+
+- **Lệnh ngắn** (mở, thoát app, vào trang quen thuộc, cuộn, âm lượng, tab, toàn màn hình, tạm dừng) làm ngay, không cần mạng hay API key.
+  Danh sách nằm trong `crates/core/src/commands.rs`; thêm cách nói mới vào đó.
+- **Câu còn lại** gửi cho Gemini dưới dạng chữ. Âm thanh không rời khỏi máy; chữ trong cửa sổ đang thao tác thì có, khi Gemini cần đọc.
+- Phiên Gemini chỉ mở khi cần, nên tốn ít hơn.
+
+Tắt "Nghe ngay trên máy" trong Cài đặt để Gemini nghe trực tiếp như trước. Thử model với tệp ghi âm (WAV 16 kHz mono):
+
+```bash
+npm run models && cargo run --release -p oi-core --example try_ears -- src-tauri/models cau1.wav
+```
 
 ## Cách dừng
 
@@ -77,6 +92,9 @@ Trong 3 giây hãy chuyển sang cửa sổ cần thử. Cách này cho biết L
 | Nơi | Việc |
 |---|---|
 | `crates/core/src/session.rs` | Phiên Gemini Live, nối lại, xác nhận |
+| `crates/core/src/ears.rs` | Nghe tiếng Việt trên máy |
+| `crates/core/src/commands.rs` | Hiểu lệnh ngắn, không cần AI |
+| `crates/core/src/local.rs` | Chọn làm ngay hay gửi Gemini |
 | `crates/core/src/tools.rs` | Công cụ của AI và mức rủi ro |
 | `crates/core/src/screen.rs` | Đọc cửa sổ, bấm, gõ, cuộn |
 | `crates/core/src/scroll.rs` | Cuộn êm |
@@ -85,6 +103,7 @@ Trong 3 giây hãy chuyển sang cửa sổ cần thử. Cách này cho biết L
 | `crates/core/src/apps.rs` | Hiểu tên app tiếng Việt. Thêm cách gọi mới vào `ALIASES` |
 | `crates/core/src/platform/` | Phần riêng từng hệ điều hành |
 | `vendor/buadive/` | Ba crate của BUADive (MIT, © 2026 Ali Sharjeel) |
+| `vendor/tinyasr/` | TinyASR (Apache 2.0) |
 | `src-tauri/` | Cửa sổ, phím tắt, Keychain |
 | `src/` | Giao diện React, mic và loa |
 

@@ -114,6 +114,10 @@ pub fn real_keys(canonical: &str) -> String {
 
 const BROWSERS: &[&str] = &["chrome", "safari", "firefox", "edge", "msedge", "brave", "arc", "opera", "coc coc", "cococ", "browser"];
 
+pub fn is_browser(app: &WindowInfo) -> bool {
+    has_word(app, BROWSERS)
+}
+
 /// Phím tắt vô hại thì làm luôn. Chỉ hỏi khi có thể gửi, xoá, đóng mất việc, hoặc không rõ hậu quả.
 pub fn keys(app: &WindowInfo, canonical: &str, focused: Option<&UiNode>) -> bool {
     let fixed = if cfg!(target_os = "macos") { canonical.to_string() } else {

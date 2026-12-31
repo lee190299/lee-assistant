@@ -110,7 +110,7 @@ async fn rig(idle_ms: u64, confirm_ms: u64) -> Rig {
     let cfg = SessionConfig {
         endpoint: format!("ws://{}/live", listener.local_addr().unwrap()), api_key: "k".into(),
         model: "test".into(), now: "nay".into(),
-        idle_after: Duration::from_millis(idle_ms), confirm_within: Duration::from_millis(confirm_ms),
+        idle_after: Duration::from_millis(idle_ms), confirm_within: Duration::from_millis(confirm_ms), heard_locally: false,
     };
     tokio::spawn(run(cfg, Toolbox::new(mac.clone(), screen.clone()).with_brain(Arc::new(Player)), Arc::new(move |e| { let _ = etx.send(e); }), irx, confirms.clone(), stop.clone()));
     Rig { screen, mac, listener, events, input, confirms, stop }
@@ -355,4 +355,99 @@ async fn a_long_scroll_stops_midway() {
     push(&mut ws, json!({"serverContent": {"inputTranscription": {"text": "dừng lại"}}})).await;
     assert_eq!(response(&recv(&mut ws).await)["response"]["ok"], false);
     assert_eq!(r.screen.log(), ["scroll down"]);
+}
+
+// ---- Nghe trên máy ----
+use oi_core::{ears::{Ear, Heard}, local};
+type Voice = mpsc::UnboundedSender<Heard>;
+
+/// Như `rig`, nhưng câu nói tới từ một "tai" giả. `key` rỗng là chưa có API key.
+async fn local_rig(key: &str, idle_ms: u64) -> (Rig, Voice) {
+    let mut r = rig(5000, 1000).await;
+    r.stop.cancel(); // bỏ phiên đám mây mà `rig` mở sẵn
+    r.until(|e| matches!(e, UiEvent::Ended { .. })).await;
+    r.listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (etx, events) = mpsc::unbounded_channel();
+    let (input, irx) = mpsc::channel(64);
+    let (voice, heard) = mpsc::unbounded_channel();
+    let (audio, kept) = std::sync::mpsc::channel();
+    std::mem::forget(kept);
+    (r.events, r.input, r.stop) = (events, input, CancellationToken::new());
+    let cfg = SessionConfig {
+        endpoint: format!("ws://{}/live", r.listener.local_addr().unwrap()), api_key: key.into(), model: "test".into(), now: "nay".into(),
+        idle_after: Duration::from_millis(idle_ms), confirm_within: Duration::from_millis(1000), heard_locally: true,
+    };
+    let tools = Toolbox::new(r.mac.clone(), r.screen.clone()).with_brain(Arc::new(Player));
+    tokio::spawn(local::run(cfg, tools, Arc::new(move |e| { let _ = etx.send(e); }), irx, r.confirms.clone(), r.stop.clone(),
+        Ear { audio, heard }, vec![app("Zalo"), app("Notes")]));
+    r.until(|e| *e == UiEvent::Listening).await;
+    (r, voice)
+}
+fn done(e: &UiEvent) -> bool { matches!(e, UiEvent::ToolFinished { .. }) }
+
+#[tokio::test]
+async fn short_commands_need_no_cloud_and_run_once() {
+    let (mut r, voice) = local_rig("", 5000).await;
+    voice.send(Heard::Partial("Mở".into())).unwrap();
+    voice.send(Heard::Partial("Mở Zalo".into())).unwrap();
+    r.until(done).await; // làm trước cả khi câu được chốt
+    assert_eq!(r.log(), ["open Zalo"]);
+    voice.send(Heard::Final("Mở Zalo.".into())).unwrap();
+    voice.send(Heard::Final("Âm lượng ba mươi".into())).unwrap();
+    r.until(done).await;
+    assert_eq!((r.log(), *r.mac.level.lock().unwrap()), (vec!["open Zalo".to_string()], 30));
+    // Câu khó mà chưa có key thì nói rõ, không im lặng.
+    voice.send(Heard::Final("Mai trời có mưa không?".into())).unwrap();
+    let UiEvent::Notice { text, .. } = r.until(|e| matches!(e, UiEvent::Notice { .. })).await else { unreachable!() };
+    assert!(text.contains("Mai trời có mưa không?") && text.contains("API key"));
+}
+
+#[tokio::test]
+async fn quitting_by_voice_still_waits_for_a_click() {
+    let (mut r, voice) = local_rig("", 5000).await;
+    voice.send(Heard::Final("Tắt ghi chú đi".into())).unwrap();
+    let UiEvent::Confirm { id, .. } = r.until(|e| matches!(e, UiEvent::Confirm { .. })).await else { unreachable!() };
+    assert!(r.log().is_empty());
+    r.confirms.answer(id, true);
+    r.until(done).await;
+    assert_eq!(r.log(), ["quit Notes"]);
+}
+
+#[tokio::test]
+async fn hard_sentences_reach_gemini_as_text_and_can_be_cut_short() {
+    let (mut r, voice) = local_rig("k", 5000).await;
+    voice.send(Heard::Partial("Mở Zalo".into())).unwrap();
+    r.until(done).await;
+    voice.send(Heard::Final("Mở Zalo rồi nhắn mẹ tối con về".into())).unwrap();
+    let (mut ws, _) = r.accept().await;
+    let said = recv(&mut ws).await["realtimeInput"]["text"].as_str().unwrap().to_string();
+    assert!(said.starts_with("Mở Zalo rồi nhắn mẹ tối con về") && said.contains("Máy đã tự làm phần: “Mở Zalo”"), "{said}");
+
+    let audio = |d: &str| json!({"serverContent": {"modelTurn": {"parts": [{"inlineData": {"data": d}}]}}});
+    push(&mut ws, audio("AAAA")).await;
+    r.until(|e| *e == UiEvent::Audio { data: "AAAA".into() }).await;
+    voice.send(Heard::Partial("Khoan đã".into())).unwrap();
+    r.until(|e| *e == UiEvent::Interrupted).await;
+    push(&mut ws, audio("BBBB")).await; // phần còn lại của lượt bị ngắt phải bỏ
+    push(&mut ws, json!({"serverContent": {"turnComplete": true}})).await;
+    push(&mut ws, audio("CCCC")).await;
+    let next = r.until(|e| matches!(e, UiEvent::Audio { .. })).await;
+    assert_eq!(next, UiEvent::Audio { data: "CCCC".into() });
+}
+
+#[tokio::test]
+async fn saying_stop_halts_a_local_scroll() {
+    let (mut r, voice) = local_rig("", 5000).await;
+    voice.send(Heard::Final("Cuộn từ từ cho tôi đọc".into())).unwrap();
+    r.until(|e| matches!(e, UiEvent::ToolStarted { .. })).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    voice.send(Heard::Partial("Dừng lại".into())).unwrap();
+    assert!(matches!(r.until(done).await, UiEvent::ToolFinished { ok: false, .. }));
+    assert!(!r.screen.log().contains(&"scrolled".to_string()));
+}
+
+#[tokio::test]
+async fn silence_ends_local_listening() {
+    let (mut r, _voice) = local_rig("k", 150).await;
+    let UiEvent::Ended { reason: Some(_), error: false } = r.until(|e| matches!(e, UiEvent::Ended { .. })).await else { panic!() };
 }

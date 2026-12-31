@@ -109,6 +109,17 @@ impl Toolbox {
         self.platform.name()
     }
 
+    pub async fn installed_apps(&self) -> Vec<App> {
+        self.platform.installed_apps().await.unwrap_or_default()
+    }
+
+    /// Trình duyệt đang ở trên cùng và con trỏ không nằm trong ô nhập chữ.
+    pub async fn in_web_page(&self) -> bool {
+        let Ok(front) = self.front().await else { return false };
+        let typing = self.screen.focused().await.ok().flatten().is_some_and(|n| n.role == "edit");
+        consent::is_browser(&front) && !typing
+    }
+
     pub fn declarations(&self) -> Vec<Value> {
         let text = |d: &str| json!({"type": "STRING", "description": d});
         let tool = |name: &str, description: &str, props: Value, required: &[&str]| {

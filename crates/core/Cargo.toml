@@ -1,17 +1,20 @@
 [package]
 name = "oi-core"
-version = "0.3.3"
+version = "0.4.0"
 edition = "2021"
 
 [dependencies]
+base64 = "0.22"
 buadive-cursor.workspace = true
 buadive-uia.workspace = true
 async-trait = "0.1"
+flate2 = "1"
 futures-util = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 strsim = "0.11"
+tinyasr = { path = "../../vendor/tinyasr" }
 tokio = { version = "1", features = ["macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
 tokio-util = "0.7"
