@@ -184,6 +184,9 @@ fn default_lens_hotkey() -> String {
 pub struct HotkeyConfig {
     /// Default: "Alt+Shift+Space" (non-conflicting with Handy's Alt+Space & Ctrl+Shift+Space)
     pub toggle_notch: String,
+    /// On Windows and macOS, finish the utterance when the shortcut is released.
+    #[serde(default)]
+    pub hold_to_talk: bool,
     /// Emergency stop key (always Escape during active execution)
     pub emergency_stop: String,
     /// Hold-to-select Dive Lens visual selection hotkey (default: "Alt+Shift+L")
@@ -194,11 +197,16 @@ pub struct HotkeyConfig {
 impl Default for HotkeyConfig {
     fn default() -> Self {
         Self {
+            hold_to_talk: false,
             toggle_notch: "Alt+Shift+Space".to_string(),
             emergency_stop: "Escape".to_string(),
             dive_lens: default_lens_hotkey(),
         }
     }
+}
+
+fn default_pointer_protection() -> bool {
+    cfg!(windows)
 }
 
 fn default_false() -> bool {
@@ -262,6 +270,9 @@ pub struct VoiceConfig {
     /// Auto-start always-on mic on app launch (pressing Alt+Shift+Space always toggles always-on mic ON/OFF)
     #[serde(default = "default_false")]
     pub always_listening: bool,
+    /// Keep local recognition in command-only standby when normal listening is off.
+    #[serde(default)]
+    pub wake_on_hey_dive: bool,
     /// Preferred microphone device name (`None` = system default input device)
     #[serde(default)]
     pub input_device: Option<String>,
@@ -317,43 +328,43 @@ fn default_voice_paths() -> [String; 3] {
 /// Speech library, speech model and voice detector.
 #[cfg(windows)]
 fn default_voice_paths() -> [String; 3] {
-        let local_app_data = std::env::var("LOCALAPPDATA")
-            .unwrap_or_else(|_| r"C:\Users\alish\AppData\Local".to_string());
-        let pack = PathBuf::from(&local_app_data).join(r"BUADive-Computer\voice-0.6");
-        let cohere_pack = pack.join("cohere-transcribe-2.0-nano-Q4_K_M.gguf");
-        let moonshine_pack = pack.join("moonshine-streaming-medium-Q8_0.gguf");
-        let legacy_model = pack.join("nemotron-3.5-asr-streaming-0.6b-Q5_K_M.gguf");
-        let vad = pack.join("silero_vad.onnx");
-        let dll = pack.join("transcribe.dll");
-        let pack_runtime = dll.is_file() && vad.is_file() && pack.join("onnxruntime.dll").is_file();
-        let installed =
-            pack_runtime && (cohere_pack.is_file() || moonshine_pack.is_file() || legacy_model.is_file());
-        let candidates = [
-            r"C:\AppsNew\LocalJarvis\.venv\Lib\site-packages\transcribe_cpp_native\_native\transcribe.dll".to_string(),
-            r"C:\AppsNew\LocalJarvis\.runtime\verify\Lib\site-packages\transcribe_cpp_native\_native\transcribe.dll".to_string(),
-            format!(r"{local_app_data}\Handy\transcribe.dll"),
-        ];
-        let transcribe_dll_path = candidates
-            .iter()
-            .find(|p| std::path::Path::new(p).is_file())
-            .cloned()
-            .unwrap_or_else(|| candidates[2].clone());
-        let stt_model_path = if let Some(cohere) = find_cohere_2_nano() {
-            cohere
-        } else if let Some(ms) = find_moonshine_medium() {
-            ms
-        } else if let Some(q8) = find_handy_q8_nemotron() {
-            q8
-        } else if installed && legacy_model.is_file() {
-            legacy_model.to_string_lossy().into_owned()
-        } else {
-            cohere_pack.to_string_lossy().into_owned()
-        };
-        [
-            if pack_runtime { dll.to_string_lossy().into_owned() } else { transcribe_dll_path },
-            stt_model_path,
-            if pack_runtime { vad.to_string_lossy().into_owned() } else { r"C:\AppsNew\LocalJarvis\models\silero_vad.onnx".to_string() },
-        ]
+    let base = crate::paths::local_data_root().unwrap_or_default();
+    let pack = base.join("BUADive-Computer").join("voice-0.6");
+    let cohere_pack = pack.join("cohere-transcribe-2.0-nano-Q4_K_M.gguf");
+    let moonshine_pack = pack.join("moonshine-streaming-medium-Q8_0.gguf");
+    let legacy_model = pack.join("nemotron-3.5-asr-streaming-0.6b-Q5_K_M.gguf");
+    let vad = pack.join("silero_vad.onnx");
+    let dll = pack.join("transcribe.dll");
+    let pack_runtime = dll.is_file() && vad.is_file() && pack.join("onnxruntime.dll").is_file();
+    let installed =
+        pack_runtime && (cohere_pack.is_file() || moonshine_pack.is_file() || legacy_model.is_file());
+
+    // Default cleanly to the per-user voice-0.6 pack directory (never hardcoded maintainer paths!).
+    // Probe Handy's installed DLL only if it actually exists on this machine.
+    let handy_dll = base.join("Handy").join("transcribe.dll");
+    let transcribe_dll_path = if pack_runtime || dll.is_file() {
+        dll.to_string_lossy().into_owned()
+    } else if handy_dll.is_file() {
+        handy_dll.to_string_lossy().into_owned()
+    } else {
+        dll.to_string_lossy().into_owned()
+    };
+    let stt_model_path = if let Some(cohere) = find_cohere_2_nano() {
+        cohere
+    } else if let Some(ms) = find_moonshine_medium() {
+        ms
+    } else if let Some(q8) = find_handy_q8_nemotron() {
+        q8
+    } else if installed && legacy_model.is_file() {
+        legacy_model.to_string_lossy().into_owned()
+    } else {
+        cohere_pack.to_string_lossy().into_owned()
+    };
+    [
+        transcribe_dll_path,
+        stt_model_path,
+        vad.to_string_lossy().into_owned(),
+    ]
 }
 
 impl Default for VoiceConfig {
@@ -362,6 +373,7 @@ impl Default for VoiceConfig {
         Self {
             enabled: true,
             always_listening: false,
+            wake_on_hey_dive: false,
             input_device: None,
             raw_microphone: false,
             transcribe_dll_path,
@@ -387,28 +399,43 @@ impl Default for VoiceConfig {
 pub enum SpeechModel {
     #[default]
     Cohere2Nano,
+    Cohere2Q6,
+    Cohere2Q8,
     Moonshine,
     GigaAm,
     Qwen3Asr,
     WhisperUrdu,
+    WhisperBengali,
+    WhisperTurkish,
+    IndicFlexBengali,
     ParakeetUltra,
 }
 
 impl SpeechModel {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 11] = [
         Self::Cohere2Nano,
+        Self::Cohere2Q6,
+        Self::Cohere2Q8,
         Self::Moonshine,
         Self::GigaAm,
         Self::Qwen3Asr,
         Self::WhisperUrdu,
+        Self::WhisperBengali,
+        Self::WhisperTurkish,
+        Self::IndicFlexBengali,
         Self::ParakeetUltra,
     ];
     /// Active speech models shown prominently in Voice settings (Cohere 2 Nano is the primary default).
-    pub const PRIMARY: [Self; 5] = [
+    pub const PRIMARY: [Self; 10] = [
         Self::Cohere2Nano,
+        Self::Cohere2Q6,
+        Self::Cohere2Q8,
         Self::GigaAm,
         Self::Qwen3Asr,
         Self::WhisperUrdu,
+        Self::WhisperBengali,
+        Self::WhisperTurkish,
+        Self::IndicFlexBengali,
         Self::ParakeetUltra,
     ];
     /// Retired speech models kept accessible via the Legacy models dropdown for existing users.
@@ -422,6 +449,16 @@ impl SpeechModel {
         let name = path.rsplit(['\\', '/']).next().unwrap_or(path).to_ascii_lowercase();
         if name.eq_ignore_ascii_case(Self::WhisperUrdu.file_name()) {
             Self::WhisperUrdu
+        } else if name.eq_ignore_ascii_case(Self::IndicFlexBengali.file_name()) {
+            Self::IndicFlexBengali
+        } else if name.eq_ignore_ascii_case(Self::WhisperTurkish.file_name()) {
+            Self::WhisperTurkish
+        } else if name.eq_ignore_ascii_case(Self::WhisperBengali.file_name()) {
+            Self::WhisperBengali
+        } else if name.eq_ignore_ascii_case(Self::Cohere2Q6.file_name()) {
+            Self::Cohere2Q6
+        } else if name.eq_ignore_ascii_case(Self::Cohere2Q8.file_name()) {
+            Self::Cohere2Q8
         } else if name.contains("cohere") {
             Self::Cohere2Nano
         } else if name.contains("gigaam") {
@@ -439,44 +476,60 @@ impl SpeechModel {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Cohere2Q6 => "Cohere Transcribe 2 Q6",
+            Self::Cohere2Q8 => "Cohere Transcribe 2 Q8",
             Self::Cohere2Nano => "Cohere Transcribe 2 Nano",
             Self::Moonshine => "Moonshine Medium",
             Self::GigaAm => "GigaAM v4",
             Self::Qwen3Asr => "Qwen3-ASR",
             Self::WhisperUrdu => "Whisper Small",
+            Self::IndicFlexBengali => "Indic-Transcribe-Flex",
+            Self::WhisperBengali | Self::WhisperTurkish => "Whisper Medium",
             Self::ParakeetUltra => "Parakeet Ultra",
         }
     }
 
     pub fn language_summary(self) -> &'static str {
         match self {
-            Self::Cohere2Nano => "14 languages",
+            Self::Cohere2Nano | Self::Cohere2Q6 | Self::Cohere2Q8 => "14 languages",
             Self::Moonshine => "English",
             Self::GigaAm => "Russian + English",
             Self::Qwen3Asr => "Indonesian + English",
             Self::WhisperUrdu => "Urdu",
+            Self::WhisperBengali | Self::IndicFlexBengali => "Bengali",
+            Self::WhisperTurkish => "Turkish",
             Self::ParakeetUltra => "Romanian + 24 languages",
         }
     }
 
     pub fn display_name(self) -> &'static str {
         match self {
+            Self::Cohere2Q6 => "Cohere Transcribe 2 (Full Q6)",
+            Self::Cohere2Q8 => "Cohere Transcribe 2 (Full Q8)",
             Self::Cohere2Nano => "Cohere Transcribe 2 Nano (14 languages)",
             Self::Moonshine => "Moonshine Medium (English)",
             Self::GigaAm => "GigaAM v4 (Russian + English)",
             Self::Qwen3Asr => "Qwen3-ASR (Indonesian + English)",
             Self::WhisperUrdu => "Whisper Small (Urdu)",
+            Self::IndicFlexBengali => "Indic-Transcribe-Flex Q8 (Bengali)",
+            Self::WhisperBengali => "Whisper Medium (Bengali)",
+            Self::WhisperTurkish => "Whisper Medium (Türkçe)",
             Self::ParakeetUltra => "Parakeet Ultra (Romanian + 24 languages)",
         }
     }
 
     pub fn languages(self) -> &'static str {
         match self {
+            Self::Cohere2Q6 => "Cohere 2 Full Q6",
+            Self::Cohere2Q8 => "Cohere 2 Full Q8",
             Self::Cohere2Nano => "Cohere 2 (14 lang)",
             Self::Moonshine => "Moonshine (EN)",
             Self::GigaAm => "GigaAM (RU+EN)",
             Self::Qwen3Asr => "Qwen3 (ID+EN)",
             Self::WhisperUrdu => "Urdu (PK)",
+            Self::IndicFlexBengali => "Bengali (Indic Q8)",
+            Self::WhisperBengali => "Bengali (BD)",
+            Self::WhisperTurkish => "Türkçe (TR)",
             Self::ParakeetUltra => "Parakeet (25 lang)",
         }
     }
@@ -484,18 +537,24 @@ impl SpeechModel {
     pub fn quant_label(self) -> &'static str {
         match self {
             Self::Cohere2Nano | Self::Qwen3Asr | Self::ParakeetUltra => "Q4_K_M",
-            Self::WhisperUrdu => "Q5_K_M",
-            Self::Moonshine | Self::GigaAm => "Q8_0",
+            Self::WhisperUrdu | Self::WhisperBengali => "Q5_K_M",
+            Self::Cohere2Q6 => "Q6_K",
+            Self::Cohere2Q8 | Self::IndicFlexBengali | Self::WhisperTurkish | Self::Moonshine | Self::GigaAm => "Q8_0",
         }
     }
 
     pub fn file_name(self) -> &'static str {
         match self {
+            Self::Cohere2Q6 => "cohere-transcribe-2.0-Q6_K.gguf",
+            Self::Cohere2Q8 => "cohere-transcribe-2.0-Q8_0.gguf",
             Self::Cohere2Nano => "cohere-transcribe-2.0-nano-Q4_K_M.gguf",
             Self::Moonshine => "moonshine-streaming-medium-Q8_0.gguf",
             Self::GigaAm => "gigaam-v4-e2e-rnnt-Q8_0.gguf",
             Self::Qwen3Asr => "Qwen3-ASR-0.6B-Q4_K_M.gguf",
             Self::WhisperUrdu => "whisper-small-Q5_K_M.gguf",
+            Self::IndicFlexBengali => "indic-transcribe-flex-Q8_0.gguf",
+            Self::WhisperTurkish => "whisper-medium-Q8_0.gguf",
+            Self::WhisperBengali => "bengali-whisper-medium-Q5_K_M.gguf",
             Self::ParakeetUltra => "parakeet-ultra-Q4_K_M.gguf",
         }
     }
@@ -504,7 +563,7 @@ impl SpeechModel {
         match self {
             Self::Cohere2Nano => find_cohere_2_nano(),
             Self::Moonshine => find_moonshine_medium(),
-            Self::GigaAm | Self::Qwen3Asr | Self::WhisperUrdu | Self::ParakeetUltra => {
+            Self::Cohere2Q6 | Self::Cohere2Q8 | Self::GigaAm | Self::Qwen3Asr | Self::WhisperUrdu | Self::WhisperBengali | Self::IndicFlexBengali | Self::WhisperTurkish | Self::ParakeetUltra => {
                 let base = crate::paths::local_data_root()?.join("BUADive-Computer");
                 ["models", "voice-0.6"]
                     .iter()
@@ -689,7 +748,7 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub streaming_execution: bool,
     /// Strict pointer-independent mode: never move the physical OS cursor; explain when foreground pointer is required
-    #[serde(default = "default_false")]
+    #[serde(default = "default_pointer_protection")]
     pub pointer_independent_mode: bool,
     /// Log local decision controller choices alongside the planner without double-dispatching
     #[serde(default = "default_false")]
@@ -706,12 +765,25 @@ pub struct AppConfig {
     /// Show a rounded panel with a gap below the top of the usable display.
     #[serde(default)]
     pub floating_notch: bool,
+    /// Keep the rounded panel above the bottom of the usable display.
+    #[serde(default)]
+    pub bottom_notch: bool,
     /// Keep the notch off screen. Shortcuts, the tray icon and Esc keep working.
     #[serde(default)]
     pub hide_notch: bool,
+    #[serde(default)]
+    pub speech_only_notch: bool,
+    /// Send partial drafts only with explicit opt-in.
+    #[serde(default)]
+    pub live_word_steer: bool,
+    /// Resolve pointing questions against the window under the physical cursor.
+    #[serde(default = "default_true")]
+    pub pointer_context: bool,
     /// Write replies on a blank part of the screen instead of in the notch (macOS)
     #[serde(default)]
     pub answers_on_screen: bool,
+    #[serde(default)]
+    pub reply_bubbles: bool,
     /// Closing the companion window hides it to the system tray and keeps the Dynamic Notch & hotkeys active
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
@@ -768,14 +840,19 @@ impl Default for AppConfig {
             dom_debounce_ms: 85,
             human_override_enabled: false,
             streaming_execution: true,
-            pointer_independent_mode: false,
+            pointer_independent_mode: default_pointer_protection(),
             controller_observation_mode: false,
             readiness_ttl_secs: default_readiness_ttl_secs(),
             network_health_monitoring: true,
             notch_mode: NotchMode::Compact,
             floating_notch: false,
+            bottom_notch: false,
             hide_notch: false,
+            speech_only_notch: false,
+            live_word_steer: false,
+            pointer_context: true,
             answers_on_screen: false,
+            reply_bubbles: false,
             close_to_tray: true,
             launch_at_startup: false,
             excluded_apps: default_excluded_apps(),
@@ -945,10 +1022,30 @@ impl AppConfig {
                     cfg.model = "default".to_string();
                 }
                 cfg.replace_retired_gemini_models();
+                cfg.repair_legacy_voice_paths();
                 return cfg;
             }
         }
         Self::default()
+    }
+
+    /// Repairs stale nonexistent legacy maintainer paths persisted by earlier Windows builds (#64).
+    pub fn repair_legacy_voice_paths(&mut self) {
+        let [def_dll, def_model, def_vad] = default_voice_paths();
+        let is_legacy_maintainer = |p: &str| {
+            let low = p.to_ascii_lowercase();
+            (low.contains(r"\localjarvis\") || low.contains("/localjarvis/") || low.contains(r"\users\alish\"))
+                && !std::path::Path::new(p).is_file()
+        };
+        if is_legacy_maintainer(&self.voice.transcribe_dll_path) {
+            self.voice.transcribe_dll_path = def_dll;
+        }
+        if is_legacy_maintainer(&self.voice.stt_model_path) {
+            self.voice.stt_model_path = def_model;
+        }
+        if is_legacy_maintainer(&self.voice.vad_model_path) {
+            self.voice.vad_model_path = def_vad;
+        }
     }
 
     /// Migrates legacy combined Antigravity IDs like `"gemini-helium-low"` into clean base model
@@ -1157,6 +1254,21 @@ mod tests {
     }
 
     #[test]
+    fn default_voice_paths_never_hardcode_maintainer_paths_and_migration_heals_them() {
+        let voice = VoiceConfig::default();
+        for p in [&voice.transcribe_dll_path, &voice.stt_model_path, &voice.vad_model_path] {
+            let low = p.to_ascii_lowercase();
+            assert!(!low.contains("localjarvis"), "hardcoded LocalJarvis path leaked: {p}");
+        }
+        let mut cfg = AppConfig::default();
+        cfg.voice.vad_model_path = r"C:\AppsNew\LocalJarvis\models\silero_vad.onnx".into();
+        cfg.voice.transcribe_dll_path = r"C:\AppsNew\LocalJarvis\.venv\transcribe.dll".into();
+        cfg.repair_legacy_voice_paths();
+        assert!(!cfg.voice.vad_model_path.to_ascii_lowercase().contains("localjarvis"));
+        assert!(!cfg.voice.transcribe_dll_path.to_ascii_lowercase().contains("localjarvis"));
+    }
+
+    #[test]
     fn cli_isolation_survives_reload_and_only_applies_to_codex_and_claude() {
         let cfg = AppConfig { cli_isolation: true, ..AppConfig::default() };
         let saved = serde_json::to_value(cfg).unwrap();
@@ -1177,14 +1289,16 @@ mod tests {
         assert_eq!(cfg.provider, ProviderKind::Antigravity);
         assert_eq!(cfg.model, "gemini-helium");
         assert_eq!(cfg.reasoning_effort, ReasoningEffort::Low);
+        assert!(!cfg.hotkeys.hold_to_talk);
         assert_eq!(cfg.hotkeys.toggle_notch, "Alt+Shift+Space");
         assert_eq!(cfg.hotkeys.dive_lens, "Alt+Shift+L");
         assert_eq!(cfg.voice.steer_word_stride, 3);
         assert!(cfg.voice.contextual_correction);
         assert!(!cfg.voice.speaker_filter_enabled);
+        assert!(!cfg.voice.wake_on_hey_dive);
         assert_eq!(cfg.voice.feedback_mode, VoiceFeedbackMode::Silent);
         assert!(cfg.streaming_execution);
-        assert!(!cfg.pointer_independent_mode);
+        assert_eq!(cfg.pointer_independent_mode, cfg!(windows));
         assert!(cfg.network_health_monitoring);
         assert_eq!(cfg.notch_mode, NotchMode::Compact);
         assert_eq!(cfg.notch_mode.toggled(), NotchMode::Detailed);
@@ -1242,6 +1356,7 @@ mod tests {
         // while hide_notch and launch_at_startup default to false.
         let mut old = serde_json::to_value(AppConfig::default()).unwrap();
         let fields = old.as_object_mut().unwrap();
+        assert!(fields.remove("bottom_notch").is_some());
         assert!(fields.remove("floating_notch").is_some());
         assert!(fields.remove("hide_notch").is_some());
         assert!(fields.remove("answers_on_screen").is_some());
@@ -1249,17 +1364,20 @@ mod tests {
         assert!(fields.remove("launch_at_startup").is_some());
         let mut cfg: AppConfig = serde_json::from_value(old).unwrap();
         assert!(!cfg.floating_notch);
+        assert!(!cfg.bottom_notch);
         assert!(!cfg.hide_notch);
         assert!(!cfg.answers_on_screen);
         assert!(cfg.close_to_tray);
         assert!(!cfg.launch_at_startup);
         assert_eq!(cfg.voice.idle_unload_secs, 300);
 
+        cfg.bottom_notch = true;
         cfg.floating_notch = true;
         cfg.hide_notch = true;
         cfg.close_to_tray = false;
         let cfg: AppConfig = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
         assert!(cfg.floating_notch);
+        assert!(cfg.bottom_notch);
         assert!(cfg.hide_notch);
         assert!(!cfg.close_to_tray, "the two settings are independent");
     }

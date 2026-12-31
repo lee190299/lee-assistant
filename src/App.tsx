@@ -1,13 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Settings, type Info } from "./Settings";
+import { ready, Settings, type Info } from "./Settings";
 import { useAssistant, type Phase } from "./useAssistant";
 
 const STATUS: Record<Phase, string> = {
   off: "Bấm để nói",
   connecting: "Đang kết nối…",
   listening: "Đang nghe",
+  thinking: "Đang nghĩ…",
   speaking: "Đang trả lời",
 };
 const EXAMPLES = ["Cuộn xuống từ từ cho tôi đọc", "Mở YouTube tìm nhạc Trịnh rồi bật bài đầu tiên", "Mở trang play2048.co rồi tự chơi", "Trong ghi chú, viết: mai mua sữa", "Cho âm lượng xuống 30"];
@@ -26,7 +27,7 @@ export function App() {
     return next;
   }, []);
   useEffect(() => {
-    void reload().then((i) => setShowSettings(!i.hasKey && !i.settings.localEars));
+    void reload().then((i) => setShowSettings(!ready(i)));
   }, [reload]);
 
   // Người dùng cấp quyền ở Cài đặt hệ thống rồi quay lại đây.
@@ -67,7 +68,7 @@ export function App() {
 
   const copyLog = () => {
     const lines = a.items.map((i) => (i.kind === "tool" ? `[${i.state}] ${i.label}${i.message ? ` → ${i.message}` : ""}` : `${i.kind}: ${i.text}`));
-    const head = info && `Lee ${info.version}, ${info.platform} ${info.osVersion}, Trợ năng: ${info.screenAccess}, Ghi màn hình: ${info.sightAccess}, ${info.settings.localEars ? "nghe trên máy" : "Gemini nghe"}, ${info.settings.model}`;
+    const head = info && `Lee ${info.version}, ${info.platform} ${info.osVersion}, Trợ năng: ${info.screenAccess}, Ghi màn hình: ${info.sightAccess}, ${info.settings.provider === "gemini" ? `${info.settings.localEars ? "nghe trên máy, " : ""}${info.settings.model}` : `${info.settings.provider} ${info.settings.providerModel}`}`;
     void invoke("copy_text", { text: [head, a.notice?.text, ...lines].filter(Boolean).join("\n") }).then(() => setCopied(true));
   };
 

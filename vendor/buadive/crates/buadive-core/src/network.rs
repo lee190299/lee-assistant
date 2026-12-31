@@ -199,7 +199,8 @@ pub fn diagnose_provider_error(
         );
     }
 
-    let is_timeout = low.contains("timeout") || low.contains("timed out");
+    let is_timeout = ["timeout", "timed out", "deadline exceeded", "http 408"]
+        .iter().any(|s| low.contains(s));
     let is_transport = [
         "network is unreachable",
         "connection refused",
@@ -212,6 +213,13 @@ pub fn diagnose_provider_error(
         "network error",
         "broken pipe",
         "unexpected eof",
+        "codex turn stream closed unexpectedly",
+        "claude stream-json turn channel closed",
+        "rpc stream closed before response",
+        "stream disconnected before completion",
+        "connection was forcibly closed",
+        "connection aborted",
+        "temporary failure in name resolution",
         "server error (503",
         "server error (502",
         "server error (504",
@@ -619,6 +627,20 @@ mod tests {
         );
         assert_eq!(kind, FailureDiagnosis::QuotaExceeded);
         assert!(msg.contains("Resets in 20m"));
+
+        for reason in [
+            "Codex turn stream closed unexpectedly",
+            "Claude stream-json turn channel closed",
+            "RPC stream closed before response 8",
+            "stream disconnected before completion",
+            "HTTP 408 Request Timeout",
+            "deadline exceeded",
+        ] {
+            let (kind, _) = diagnose_provider_error(reason, "test", "CLI", &degraded);
+            assert_eq!(kind, FailureDiagnosis::WeakInternet, "{reason}");
+        }
+        let (kind, _) = diagnose_provider_error("HTTP 401 unauthorized: stream disconnected before completion", "test", "CLI", &degraded);
+        assert_eq!(kind, FailureDiagnosis::AuthRequired);
 
         // Timeout with healthy internet blames provider, NOT internet
         let (kind, msg) = diagnose_provider_error("request timed out", "Gemini Helium", "Antigravity", &healthy);

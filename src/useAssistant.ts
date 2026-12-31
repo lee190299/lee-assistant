@@ -6,6 +6,7 @@ type UiEvent =
   | { type: "connecting" | "listening" | "interrupted" | "turnComplete" }
   | { type: "ended"; reason: string | null; error: boolean }
   | { type: "audio"; data: string }
+  | { type: "thinking"; on: boolean }
   | { type: "hearing"; text: string }
   | { type: "notice"; text: string; error: boolean }
   | { type: "userText" | "assistantText"; text: string }
@@ -16,7 +17,7 @@ type UiEvent =
 export type Item =
   | { kind: "user" | "assistant"; text: string; open: boolean }
   | { kind: "tool"; id: number; label: string; state: "running" | "ok" | "failed"; message?: string };
-export type Phase = "off" | "connecting" | "listening" | "speaking";
+export type Phase = "off" | "connecting" | "listening" | "thinking" | "speaking";
 
 function addText(items: Item[], kind: "user" | "assistant", text: string): Item[] {
   // Gỡ đúng câu đang mở, kể cả khi có dòng công cụ chen giữa.
@@ -31,6 +32,7 @@ export function useAssistant(halfDuplex: boolean) {
   const [live, setLive] = useState<"off" | "connecting" | "listening">("off");
   const [speaking, setSpeaking] = useState(false);
   const [level, setLevel] = useState(0);
+  const [thinking, setThinking] = useState(false);
   const [hearing, setHearing] = useState("");
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
   const [confirms, setConfirms] = useState<{ id: number; label: string }[]>([]);
@@ -49,6 +51,7 @@ export function useAssistant(halfDuplex: boolean) {
     setSpeaking(false);
     setLevel(0);
     setHearing("");
+    setThinking(false);
     setConfirms([]);
     setItems((all) =>
       closeTexts(all).map((i) => (i.kind === "tool" && i.state === "running" ? { ...i, state: "failed", message: "Đã dừng" } : i)),
@@ -78,6 +81,8 @@ export function useAssistant(halfDuplex: boolean) {
             return setItems(closeTexts);
           case "turnComplete":
             return setItems(closeTexts);
+          case "thinking":
+            return setThinking(e.on);
           case "hearing":
             return setHearing(e.text);
           case "notice":
@@ -155,6 +160,6 @@ export function useAssistant(halfDuplex: boolean) {
     void invoke("answer_confirm", { id, allow });
   }, []);
 
-  const phase: Phase = live === "listening" && speaking ? "speaking" : live;
+  const phase: Phase = live !== "listening" ? live : speaking ? "speaking" : thinking ? "thinking" : live;
   return { items, phase, level, hearing, notice, confirms, start, stop, sendText, answer };
 }

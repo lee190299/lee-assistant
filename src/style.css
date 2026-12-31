@@ -48,7 +48,7 @@ footer input { flex: 1; min-width: 0; }
 .orb i { width: 4px; height: 8px; border-radius: 2px; background: var(--on-accent); transition: height .09s linear; }
 .orb.listening i { height: calc(8px + var(--level) * 22px); }
 .orb.listening i:nth-child(odd) { height: calc(8px + var(--level) * 12px); }
-.orb.connecting { opacity: .65; }
+.orb.connecting, .orb.thinking { opacity: .65; }
 .orb.speaking i { height: 26px; transform: scaleY(.4); animation: talk .7s ease-in-out infinite alternate; }
 .orb.speaking i:nth-child(even) { animation-delay: -.35s; }
 @keyframes talk { to { transform: scaleY(1); } }
@@ -59,6 +59,13 @@ footer input { flex: 1; min-width: 0; }
 .settings label { display: grid; gap: 5px; font-weight: 600; }
 .settings label.check { display: flex; gap: 10px; align-items: start; }
 .check input { margin-top: 4px; accent-color: var(--accent); }
+.settings code { display: block; margin: 6px 0; user-select: all; overflow-wrap: anywhere; }
+.settings .notice .buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.settings .notice .buttons button { margin-top: 2px; }
+.test { display: flex; align-items: center; gap: 10px; font-size: 14px; }
+.test button { flex: none; }
+.test .ok { color: var(--accent); }
+.test .failed { color: var(--danger); }
 .privacy { color: var(--muted); font-size: 13px; margin-top: auto; }
 .notice button { display: block; margin-top: 8px; }
 .confirm strong { overflow-wrap: anywhere; max-height: 30vh; overflow-y: auto; }

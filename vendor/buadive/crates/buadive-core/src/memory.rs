@@ -309,6 +309,19 @@ impl MemoryStore {
         visits.retain(|v| now.saturating_sub(v.timestamp_epoch) <= 6 * 3600);
 
         let eff_low = effective_tab.to_lowercase();
+        // Prevent cross-site pollution: never associate a URL/host from one known brand
+        // (e.g. youtube.com) with a tab title that explicitly belongs to another brand (e.g. GitHub)!
+        let url_brand = host
+            .as_deref()
+            .and_then(detect_known_site_brand)
+            .or_else(|| clean_url.as_deref().and_then(detect_known_site_brand));
+        let title_brand = detect_known_site_brand(&effective_tab)
+            .or_else(|| detect_known_site_brand(win_trim));
+        let (clean_url, host) = match (url_brand, title_brand) {
+            (Some(ub), Some(tb)) if ub != tb => (None, None),
+            _ => (clean_url, host),
+        };
+
         let mut preserved_url = clean_url.clone();
         let mut preserved_host = host.clone();
         if let Some(pos) = visits.iter().position(|v| {
@@ -320,10 +333,15 @@ impl MemoryStore {
             same_host || same_tab || same_url
         }) {
             let old = visits.remove(pos);
-            if preserved_url.is_none() {
+            let old_brand = old.host.as_deref().and_then(detect_known_site_brand);
+            let old_conflicts = match (old_brand, title_brand) {
+                (Some(ob), Some(tb)) if ob != tb => true,
+                _ => false,
+            };
+            if preserved_url.is_none() && !old_conflicts {
                 preserved_url = old.url;
             }
-            if preserved_host.is_none() {
+            if preserved_host.is_none() && !old_conflicts {
                 preserved_host = old.host;
             }
         }
@@ -365,6 +383,26 @@ impl MemoryStore {
             .collect()
     }
 
+    /// Returns the most recently recorded host for an exact live tab title (ignoring browser
+    /// space prefixes like `"Main: "` and unread prefixes like `"(3) "`), so `switch_tab` never
+    /// mistakenly switches a known `github.com` tab when looking for `"youtube"`.
+    pub fn host_for_tab_title(&self, tab_title: &str) -> Option<String> {
+        let target = normalize_tab_match_key(tab_title);
+        if target.len() < 2 {
+            return None;
+        }
+        for visit in self.recent_visits(6 * 3600, 30) {
+            let v_tab = normalize_tab_match_key(&visit.tab_title);
+            let v_win = normalize_tab_match_key(&visit.window_title);
+            if v_tab == target || v_win == target {
+                if let Some(h) = visit.host {
+                    return Some(h);
+                }
+            }
+        }
+        None
+    }
+
     /// Looks up recently observed tab titles matching a site name, domain, or keyword
     /// (e.g. `"youtube"` -> `["(39) lofi music"]`, `"github"` -> `["AliSharjeell/BUADive..."]`),
     /// newest first, so `switch_tab` finds existing tabs even when the tab title omits the brand name!
@@ -389,12 +427,14 @@ impl MemoryStore {
                 continue;
             }
             if !visit.tab_title.is_empty()
+                && !is_generic_tab_title(&visit.tab_title)
                 && !titles.iter().any(|t: &String| t.to_lowercase() == visit.tab_title.to_lowercase())
             {
                 titles.push(visit.tab_title.clone());
             }
             let stripped = strip_browser_space_prefix(&visit.window_title);
             if !stripped.is_empty()
+                && !is_generic_tab_title(&stripped)
                 && !titles.iter().any(|t: &String| t.to_lowercase() == stripped.to_lowercase())
             {
                 titles.push(stripped);
@@ -533,6 +573,61 @@ fn strip_browser_space_prefix(title: &str) -> String {
         }
     }
     t.to_string()
+}
+
+pub fn normalize_tab_match_key(title: &str) -> String {
+    let stripped = strip_browser_space_prefix(title);
+    let mut s = stripped.trim();
+    // Strip leading unread counter like "(39) " or "(170) "
+    if let Some(rest) = s.strip_prefix('(') {
+        if let Some((digits, after)) = rest.split_once(')') {
+            if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+                s = after.trim();
+            }
+        }
+    }
+    s.to_lowercase()
+}
+
+pub fn detect_known_site_brand(text: &str) -> Option<&'static str> {
+    let low = text.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return None;
+    }
+    const BRANDS: &[(&str, &[&str])] = &[
+        ("youtube", &["youtube.com", "youtu.be", "youtube"]),
+        ("github", &["github.com", "github"]),
+        ("whatsapp", &["web.whatsapp.com", "whatsapp"]),
+        ("docs", &["docs.google.com", "google docs"]),
+        ("sheets", &["sheets.google.com", "google sheets"]),
+        ("slides", &["slides.google.com", "google slides"]),
+        ("drive", &["drive.google.com", "google drive"]),
+        ("gmail", &["mail.google.com", "gmail"]),
+        ("excalidraw", &["excalidraw.com", "excalidraw"]),
+        ("chess", &["chess.com"]),
+        ("linkedin", &["linkedin.com", "linkedin"]),
+        ("huggingface", &["huggingface.co", "hugging face"]),
+        ("chatgpt", &["chatgpt.com", "chatgpt"]),
+        ("claude", &["claude.ai"]),
+        ("gemini", &["gemini.google.com"]),
+        ("reddit", &["reddit.com", "reddit"]),
+        ("figma", &["figma.com", "figma"]),
+        ("notion", &["notion.so", "notion"]),
+    ];
+    for (brand, needles) in BRANDS {
+        if needles.iter().any(|n| low.contains(n)) {
+            return Some(*brand);
+        }
+    }
+    None
+}
+
+fn is_generic_tab_title(title: &str) -> bool {
+    let k = normalize_tab_match_key(title);
+    matches!(
+        k.as_str(),
+        "" | "new tab" | "untitled" | "feed" | "home" | "settings" | "profile" | "dashboard" | "notifications"
+    )
 }
 
 fn expand_site_aliases(q: &str) -> Vec<String> {
@@ -756,6 +851,50 @@ mod tests {
         assert!(store.search("Ahmad", 5).unwrap().is_empty());
         assert!(store.recent_visits(3600, 10).is_empty());
         assert!(store.compact_prompt_context(1600).trim().is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guards_against_cross_site_tab_pollution_and_tracks_exact_hosts() {
+        let dir = std::env::temp_dir().join(format!("buadive-tabguard-{}", uuid::Uuid::new_v4()));
+        let store = MemoryStore::in_dir(dir.clone());
+
+        store.record_visit(
+            Some("https://www.youtube.com/@alisharjeelofficial"),
+            "Ali Sharjeel",
+            "Main: Ali Sharjeel - YouTube",
+            "Dia.exe",
+        );
+        store.record_visit(
+            Some("https://github.com/AliSharjeell"),
+            "AliSharjeell (Ali Sharjeel)",
+            "Main: AliSharjeell (Ali Sharjeel)",
+            "Dia.exe",
+        );
+        // Attempted cross-site corruption: youtube URL paired with a GitHub title must NOT bind!
+        store.record_visit(
+            Some("https://www.youtube.com/"),
+            "Pull requests · GitHub",
+            "Main: Pull requests · GitHub",
+            "Dia.exe",
+        );
+
+        assert_eq!(
+            store.host_for_tab_title("AliSharjeell (Ali Sharjeel)").as_deref(),
+            Some("github.com")
+        );
+        assert_eq!(store.host_for_tab_title("Pull requests · GitHub"), None);
+        assert_eq!(
+            normalize_tab_match_key("Main: (169) WhatsApp"),
+            "whatsapp"
+        );
+        assert_ne!(
+            normalize_tab_match_key("Ali Sharjeel"),
+            normalize_tab_match_key("AliSharjeell (Ali Sharjeel)")
+        );
+        assert_eq!(detect_known_site_brand("github.com"), Some("github"));
+        assert_eq!(detect_known_site_brand("https://www.youtube.com/"), Some("youtube"));
 
         let _ = fs::remove_dir_all(&dir);
     }

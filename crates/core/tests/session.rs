@@ -110,7 +110,7 @@ async fn rig(idle_ms: u64, confirm_ms: u64) -> Rig {
     let cfg = SessionConfig {
         endpoint: format!("ws://{}/live", listener.local_addr().unwrap()), api_key: "k".into(),
         model: "test".into(), now: "nay".into(),
-        idle_after: Duration::from_millis(idle_ms), confirm_within: Duration::from_millis(confirm_ms), heard_locally: false,
+        idle_after: Duration::from_millis(idle_ms), confirm_within: Duration::from_millis(confirm_ms), heard_locally: false, mind: None,
     };
     tokio::spawn(run(cfg, Toolbox::new(mac.clone(), screen.clone()).with_brain(Arc::new(Player)), Arc::new(move |e| { let _ = etx.send(e); }), irx, confirms.clone(), stop.clone()));
     Rig { screen, mac, listener, events, input, confirms, stop }
@@ -358,11 +358,12 @@ async fn a_long_scroll_stops_midway() {
 }
 
 // ---- Nghe trên máy ----
-use oi_core::{ears::{Ear, Heard}, local};
+use oi_core::{ears::{Ear, Heard}, local, mind::Mind};
 type Voice = mpsc::UnboundedSender<Heard>;
 
 /// Như `rig`, nhưng câu nói tới từ một "tai" giả. `key` rỗng là chưa có API key.
-async fn local_rig(key: &str, idle_ms: u64) -> (Rig, Voice) {
+async fn local_rig(key: &str, idle_ms: u64) -> (Rig, Voice) { local_rig_with(key, idle_ms, None).await }
+async fn local_rig_with(key: &str, idle_ms: u64, mind: Option<Arc<dyn Mind>>) -> (Rig, Voice) {
     let mut r = rig(5000, 1000).await;
     r.stop.cancel(); // bỏ phiên đám mây mà `rig` mở sẵn
     r.until(|e| matches!(e, UiEvent::Ended { .. })).await;
@@ -375,7 +376,7 @@ async fn local_rig(key: &str, idle_ms: u64) -> (Rig, Voice) {
     (r.events, r.input, r.stop) = (events, input, CancellationToken::new());
     let cfg = SessionConfig {
         endpoint: format!("ws://{}/live", r.listener.local_addr().unwrap()), api_key: key.into(), model: "test".into(), now: "nay".into(),
-        idle_after: Duration::from_millis(idle_ms), confirm_within: Duration::from_millis(1000), heard_locally: true,
+        idle_after: Duration::from_millis(idle_ms), confirm_within: Duration::from_millis(1000), heard_locally: true, mind,
     };
     let tools = Toolbox::new(r.mac.clone(), r.screen.clone()).with_brain(Arc::new(Player));
     tokio::spawn(local::run(cfg, tools, Arc::new(move |e| { let _ = etx.send(e); }), irx, r.confirms.clone(), r.stop.clone(),
@@ -450,4 +451,82 @@ async fn saying_stop_halts_a_local_scroll() {
 async fn silence_ends_local_listening() {
     let (mut r, _voice) = local_rig("k", 150).await;
     let UiEvent::Ended { reason: Some(_), error: false } = r.until(|e| matches!(e, UiEvent::Ended { .. })).await else { panic!() };
+}
+
+// ---- Model khác Gemini ----
+/// Trả lần lượt các câu soạn sẵn và ghi lại những gì được hỏi.
+#[derive(Default)]
+struct Script { replies: Mutex<Vec<&'static str>>, asked: Mutex<Vec<String>>, slow: Mutex<bool> }
+#[async_trait]
+impl Mind for Script {
+    async fn turn(&self, system: &str, prompt: &str, _: Option<&str>, fresh: bool) -> Result<String, String> {
+        assert!(system.contains("open_app") && system.contains("\"calls\""));
+        let slow = { let mut asked = self.asked.lock().unwrap(); asked.push(format!("{fresh} {prompt}")); *self.slow.lock().unwrap() && asked.len() == 1 };
+        if slow { tokio::time::sleep(Duration::from_secs(30)).await; }
+        Ok(self.replies.lock().unwrap().remove(0).into())
+    }
+}
+
+#[tokio::test]
+async fn another_model_works_step_by_step() {
+    let mind = Arc::new(Script { replies: Mutex::new(vec![
+        "```json\n{\"say\":\"\",\"calls\":[{\"name\":\"open_app\",\"args\":{\"name\":\"Zalo\"}},{\"name\":\"open_app\",\"args\":{\"name\":\"Photoshop\"}},{\"name\":\"open_app\",\"args\":{\"name\":\"Notes\"}}]}\n```",
+        "{\"calls\": [", // hỏng, phải được nhắc
+        r#"{"calls":[{"name":"quit_app","args":{"name":"Notes"}}]}"#,
+        r#"{"say":"Em mở Zalo rồi"}"#,
+    ]), ..Default::default() });
+    let (mut r, voice) = local_rig_with("", 5000, Some(mind.clone())).await;
+    voice.send(Heard::Final("Mở Zalo rồi mở Photoshop và ghi chú".into())).unwrap();
+    // Việc thoát app vẫn phải hỏi, dù model nào ra lệnh.
+    let UiEvent::Confirm { id, .. } = r.until(|e| matches!(e, UiEvent::Confirm { .. })).await else { unreachable!() };
+    r.confirms.answer(id, false);
+    assert_eq!(r.until(|e| matches!(e, UiEvent::AssistantText { .. })).await, UiEvent::AssistantText { text: "Em mở Zalo rồi".into() });
+    assert_eq!(r.log(), ["open Zalo"]);
+    let asked = mind.asked.lock().unwrap().clone();
+    assert!(asked[0].starts_with("true Người dùng nói: Mở Zalo rồi"), "{asked:?}");
+    assert!(asked[1].contains("[ok] open_app") && asked[1].contains("[LỖI] open_app") && asked[1].contains("chưa chạy"), "{asked:?}");
+    assert!(asked[2].contains("JSON") && asked[3].contains("không đồng ý") && asked[3].starts_with("false"), "{asked:?}");
+}
+
+#[tokio::test]
+async fn a_new_sentence_steers_a_slow_model() {
+    let mind = Arc::new(Script { replies: Mutex::new(vec![r#"{"say":"Dạ"}"#]), slow: Mutex::new(true), ..Default::default() });
+    let (mut r, voice) = local_rig_with("", 5000, Some(mind.clone())).await;
+    voice.send(Heard::Final("Tìm vé tàu đi Nha Trang".into())).unwrap();
+    while mind.asked.lock().unwrap().is_empty() { tokio::time::sleep(Duration::from_millis(10)).await; }
+    voice.send(Heard::Final("À đi Đà Lạt chứ".into())).unwrap();
+    r.until(|e| matches!(e, UiEvent::AssistantText { .. })).await;
+    let asked = mind.asked.lock().unwrap().clone();
+    assert!(asked[1].contains("Đà Lạt") && asked[1].contains("“Tìm vé tàu đi Nha Trang”"), "{asked:?}");
+}
+
+#[tokio::test]
+async fn talks_to_an_openai_style_server_on_this_machine() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", server.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    tokio::spawn(async move {
+        for reply in [r#"{\"say\":\"Chào bạn\"}"#, r#"{\"say\":\"Nhớ chứ\"}"#, ""] {
+            let (mut s, _) = server.accept().await.unwrap();
+            let (mut got, mut buf) = (String::new(), vec![0; 65536]);
+            while !got.contains("\"stream\"") || !got.trim_end().ends_with('}') {
+                let n = s.read(&mut buf).await.unwrap();
+                got.push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+            log.lock().unwrap().push(got);
+            let (code, kind, body) = if reply.is_empty() { ("401 Unauthorized", "application/json", r#"{"error":{"message":"bad key"}}"#.to_string()) }
+                else { ("200 OK", "text/event-stream", format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"{reply}\"}}}}]}}\n\ndata: [DONE]\n\n")) };
+            s.write_all(format!("HTTP/1.1 {code}\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        }
+    });
+    let mind = oi_core::mind::EngineMind::new("openai-byok", "qwen3", &base, "").unwrap();
+    assert_eq!(mind.turn("Tên bạn là Lee", "Chào", None, true).await.unwrap(), r#"{"say":"Chào bạn"}"#);
+    assert_eq!(mind.turn("Tên bạn là Lee", "Nhớ không?", Some("AAAA"), false).await.unwrap(), r#"{"say":"Nhớ chứ"}"#);
+    let why = mind.turn("Tên bạn là Lee", "Nữa", None, false).await.unwrap_err();
+    assert!(why.contains("từ chối API key"), "{why}");
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].contains("POST /v1/chat/completions") && seen[0].contains("qwen3"));
+    assert!(seen[1].contains("Chào bạn") && seen[1].contains("data:image/jpeg;base64,AAAA"));
 }

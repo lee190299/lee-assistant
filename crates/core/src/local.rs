@@ -1,5 +1,6 @@
 //! Chế độ nghe trên máy: lệnh ngắn làm ngay, câu phức tạp mới gửi (dạng chữ) cho Gemini.
 use crate::{
+    agent,
     commands::{self, Quick, HOT_PHRASES},
     ears::{Ear, Ears, Heard},
     session::{self, execute, next_id, Confirmations, Input, SessionConfig, Ui, UiEvent},
@@ -69,6 +70,10 @@ pub async fn run(
     let (ended, mut cloud_ended) = mpsc::unbounded_channel();
     let idle_after = cfg.idle_after;
     let mut me = Local { cfg, tools, ui: ui.clone(), confirms, apps, cloud: None, ended, jobs: JoinSet::new(), running: Vec::new() };
+    if let Some(mind) = me.cfg.mind.clone() {
+        let system = agent::system(&me.cfg, &me.tools);
+        me.jobs.spawn(async move { mind.warm(&system).await });
+    }
     ui(UiEvent::Listening);
 
     let mut last_activity = Instant::now();
@@ -209,8 +214,8 @@ impl Local {
     }
 
     async fn ask_cloud(&mut self, said: &str, text: &str) {
-        if self.cfg.api_key.is_empty() {
-            let text = format!("“{said}” không phải lệnh ngắn nên cần Gemini. Hãy thêm API key trong Cài đặt.");
+        if self.cfg.mind.is_none() && self.cfg.api_key.is_empty() {
+            let text = format!("“{said}” không phải lệnh ngắn nên cần Gemini. Hãy thêm API key hoặc chọn model khác trong Cài đặt.");
             return (self.ui)(UiEvent::Notice { text, error: false });
         }
         if let Some(cloud) = &self.cloud {
@@ -240,6 +245,9 @@ impl Local {
             other => ui(other),
         });
         let (cfg, tools, confirms) = (self.cfg.clone(), self.tools.clone(), self.confirms.clone());
-        tokio::spawn(session::run(cfg, tools, ui, rx, confirms, stop));
+        match cfg.mind.clone() {
+            Some(mind) => tokio::spawn(agent::run(cfg, mind, tools, ui, rx, confirms, stop)),
+            None => tokio::spawn(session::run(cfg, tools, ui, rx, confirms, stop)),
+        };
     }
 }

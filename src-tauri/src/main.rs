@@ -2,7 +2,7 @@
 mod settings;
 mod shell;
 
-use oi_core::{ears::Ears, local, platform::{self, Platform}, screen::{Desktop, Screen}, session::{self, Confirmations, Input, SessionConfig, UiEvent}, sight::{self, GeminiBrain}, tools::Toolbox};
+use oi_core::{ears::Ears, local, mind::{self, EngineMind, Mind, MindBrain}, platform::{self, Platform}, screen::{Desktop, Screen}, session::{self, Confirmations, Input, SessionConfig, UiEvent}, sight::{self, GeminiBrain}, tools::Toolbox};
 use settings::Settings;
 use std::{path::PathBuf, sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex}, time::Duration};
 use tauri::{ipc::Channel, path::BaseDirectory, menu::{Menu, MenuItem}, tray::TrayIconBuilder, AppHandle, Emitter, Manager, State, WindowEvent};
@@ -79,10 +79,12 @@ fn config_dir(app: &AppHandle) -> Result<PathBuf, String> {
 
 #[tauri::command]
 fn get_info(app: AppHandle, state: State<AppState>) -> Result<Info, String> {
-    let key = settings::api_key();
+    let settings = settings::load(&config_dir(&app)?);
+    let provider = settings.provider.as_str();
+    let key = if provider == settings::GEMINI || mind::needs_key(provider) { settings::api_key(provider) } else { Ok(None) };
     let tools = state.tools();
     Ok(Info {
-        settings: settings::load(&config_dir(&app)?),
+        settings,
         models: settings::MODELS,
         vision_models: settings::VISION_MODELS,
         has_key: matches!(key, Ok(Some(_))),
@@ -177,27 +179,59 @@ fn save_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn save_api_key(key: String) -> Result<(), String> {
-    settings::set_api_key(&key)
+fn save_api_key(provider: String, key: String) -> Result<(), String> {
+    settings::set_api_key(&provider, &key)
+}
+
+fn open_mind(s: &Settings, typed_key: Option<String>) -> Result<Arc<EngineMind>, String> {
+    let key = match typed_key.filter(|k| !k.trim().is_empty()) {
+        Some(key) => key,
+        None if mind::needs_key(&s.provider) => settings::api_key(&s.provider)?.unwrap_or_default(),
+        None => String::new(),
+    };
+    EngineMind::new(&s.provider, &s.provider_model, &s.base_url, &key).map(Arc::new)
+}
+
+#[tauri::command]
+async fn list_providers(live: bool) -> Vec<mind::Provider> {
+    mind::providers(live).await
+}
+
+/// Hỏi thử một câu với đúng lựa chọn đang hiện trên màn hình, kể cả khi chưa lưu.
+#[tauri::command]
+async fn test_provider(settings: Settings, key: String) -> Result<String, String> {
+    let mind = open_mind(&settings, Some(key))?;
+    mind.warm("Đây là lần thử kết nối.").await;
+    let started = std::time::Instant::now();
+    let reply = mind.turn("Đây là lần thử kết nối.", "Chỉ trả về đúng: {\"say\":\"ok\"}", None, true).await;
+    mind.close().await;
+    reply.map(|_| format!("Dùng được. Trả lời sau {:.1} giây.", started.elapsed().as_secs_f32()))
 }
 
 #[tauri::command]
 fn start_session(app: AppHandle, state: State<AppState>, events: Channel<UiEvent>) -> Result<(), String> {
     let saved = settings::load(&config_dir(&app)?);
-    let local_ears = saved.local_ears;
-    let api_key = match settings::api_key() {
+    let local_ears = saved.hears_locally();
+    let other = saved.provider != settings::GEMINI;
+    let api_key = match settings::api_key(settings::GEMINI) {
+        _ if other => String::new(),
         Ok(Some(key)) => key,
         _ if local_ears => String::new(), // lệnh ngắn vẫn chạy được
         Ok(None) => return Err("Chưa có API key Gemini. Hãy nhập trong Cài đặt.".into()),
         Err(e) => return Err(e),
     };
+    // Trò chuyện và chơi game dùng hai kết nối riêng để không lẫn trí nhớ. CLI chỉ khởi động khi được gọi.
+    let minds = if other { Some((open_mind(&saved, None)?, open_mind(&saved, None)?)) } else { None };
     #[allow(unused_mut)]
     let mut endpoint = session::LIVE_URL.to_string();
     #[cfg(debug_assertions)] // chỉ để thử với máy chủ giả
     if let Ok(url) = std::env::var("OI_LIVE_URL") {
         endpoint = url;
     }
-    let brain = GeminiBrain::new(sight::API, api_key.clone(), saved.vision_model);
+    let brain: Arc<dyn sight::Brain> = match &minds {
+        Some((_, eyes)) => Arc::new(MindBrain::new(eyes.clone())),
+        None => Arc::new(GeminiBrain::new(sight::API, api_key.clone(), saved.vision_model)),
+    };
     let cfg = SessionConfig {
         endpoint,
         api_key,
@@ -206,6 +240,7 @@ fn start_session(app: AppHandle, state: State<AppState>, events: Channel<UiEvent
         idle_after: Duration::from_secs(60),
         confirm_within: Duration::from_secs(30),
         heard_locally: local_ears,
+        mind: minds.as_ref().map(|(talk, _)| talk.clone() as Arc<dyn Mind>),
     };
     let (input, input_rx) = mpsc::channel(128);
     let confirms = Arc::new(Confirmations::default());
@@ -217,7 +252,7 @@ fn start_session(app: AppHandle, state: State<AppState>, events: Channel<UiEvent
     let ui: session::Ui = Arc::new(move |event| {
         let _ = events.send(event);
     });
-    let tools = state.tools().with_brain(Arc::new(brain));
+    let tools = state.tools().with_brain(brain);
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();
         if local_ears {
@@ -228,6 +263,10 @@ fn start_session(app: AppHandle, state: State<AppState>, events: Channel<UiEvent
             }
         } else {
             session::run(cfg, tools, ui, input_rx, confirms, stop).await;
+        }
+        if let Some((talk, eyes)) = minds {
+            talk.close().await;
+            eyes.close().await;
         }
         let mut running = state.running.lock().unwrap();
         if running.as_ref().is_some_and(|r| r.id == id) {
@@ -294,7 +333,7 @@ fn main() {
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
-            get_info, reveal_app, request_access, reset_access, restart, copy_text, save_settings, save_api_key, start_session, stop_session, send_audio, send_text, answer_confirm
+            get_info, reveal_app, request_access, reset_access, restart, copy_text, save_settings, save_api_key, list_providers, test_provider, start_session, stop_session, send_audio, send_text, answer_confirm
         ])
         .setup(|app| {
             app.manage(AppState::new(app.handle().clone()));

@@ -1,12 +1,18 @@
 use chrono::{DateTime, Utc};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
 /// Additive versioned schema counter for `RunTrace` (legacy V2/V3 JSON traces default to 1).
 pub const TRACE_SCHEMA_VERSION: u32 = 2;
+/// Hard per-run retention cap so long multi-hour sessions keep O(1) memory & fast flushes (#63).
+pub const MAX_EVENTS_PER_RUN: usize = 600;
+const MAX_ATTEMPTS_PER_RUN: usize = 200;
+const MAX_IMAGE_TELEMETRY_PER_RUN: usize = 200;
 
 fn default_schema_version() -> u32 {
     1
@@ -447,6 +453,8 @@ pub struct RunTrace {
     pub summary: Option<String>,
     #[serde(default)]
     pub metrics: RunMetrics,
+    #[serde(default)]
+    pub dropped_events: usize,
     pub events: Vec<TraceEvent>,
 }
 
@@ -470,11 +478,12 @@ impl RunTrace {
             success: None,
             summary: None,
             metrics: RunMetrics::default(),
+            dropped_events: 0,
             events: Vec::new(),
         }
     }
 
-    pub fn to_markdown(&self) -> String {
+    pub fn header_markdown(&self) -> String {
         let mut out = format!(
             "# BUA Dive Run Trace\n\n- **Run ID**: `{}`\n- **Goal**: {}\n- **Model**: `{} / {} ({})`\n- **Started**: `{}`\n",
             self.run_id,
@@ -492,6 +501,9 @@ impl RunTrace {
         }
         if let Some(summary) = &self.summary {
             out.push_str(&format!("- **Summary**: {}\n", summary));
+        }
+        if self.dropped_events > 0 {
+            out.push_str(&format!("- **Compacted Older Events**: `{}`\n", self.dropped_events));
         }
         if self.metrics.has_any_timing() {
             let m = &self.metrics;
@@ -521,6 +533,11 @@ impl RunTrace {
             out.push_str(&format!("- **Metrics**: `{}`\n", parts.join(" | ")));
         }
         out.push_str("\n---\n\n");
+        out
+    }
+
+    pub fn to_markdown(&self) -> String {
+        let mut out = self.header_markdown();
         for ev in &self.events {
             out.push_str(&ev.to_markdown());
             out.push('\n');
@@ -537,6 +554,21 @@ impl RunTrace {
 pub struct TraceStore {
     inner: Arc<RwLock<Vec<RunTrace>>>,
     tx: broadcast::Sender<(String, TraceEvent)>,
+    #[cfg(test)]
+    test_log: Option<Arc<TestTraceLog>>,
+}
+
+#[cfg(test)]
+struct TestTraceLog {
+    dir: std::path::PathBuf,
+    bytes_written: AtomicUsize,
+}
+
+#[cfg(test)]
+impl Drop for TestTraceLog {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
 }
 
 impl Default for TraceStore {
@@ -551,6 +583,8 @@ impl TraceStore {
         Self {
             inner: Arc::new(RwLock::new(Vec::new())),
             tx,
+            #[cfg(test)]
+            test_log: None,
         }
     }
 
@@ -591,16 +625,18 @@ impl TraceStore {
     }
 
     pub fn push_event(&self, run_id: &str, event: TraceEvent) {
-        let should_flush = matches!(
-            event.kind,
-            TraceEventKind::RunStarted | TraceEventKind::ToolResult | TraceEventKind::Error
-        );
-        let exported = {
+        let header_if_new: Option<String> = {
             let mut guard = self.inner.write();
             if let Some(run) = guard.iter_mut().rev().find(|r| r.run_id == run_id) {
+                let is_first = run.events.is_empty() && run.dropped_events == 0;
                 run.events.push(event.clone());
-                if should_flush {
-                    Some(run.to_markdown())
+                if run.events.len() > MAX_EVENTS_PER_RUN {
+                    let overflow = run.events.len() - MAX_EVENTS_PER_RUN;
+                    run.events.drain(0..overflow);
+                    run.dropped_events += overflow;
+                }
+                if is_first {
+                    Some(run.header_markdown())
                 } else {
                     None
                 }
@@ -608,24 +644,51 @@ impl TraceStore {
                 None
             }
         };
-        let _ = self.tx.send((run_id.to_string(), event));
-        #[cfg(not(test))]
-        if let Some(md) = exported {
-            Self::write_latest_trace(&md);
-        }
+        // Broadcast and flush strictly OUTSIDE `inner.write()` using O(1) append-only writes (#63)!
+        let _ = self.tx.send((run_id.to_string(), event.clone()));
         #[cfg(test)]
-        let _ = exported;
+        if self.test_log.is_none() {
+            return;
+        }
+        if let Some(header) = header_if_new {
+            let chunk = format!("{header}{}\n", event.to_markdown());
+            let _ = self.write_latest_trace(&chunk, false);
+        } else {
+            let chunk = format!("{}\n", event.to_markdown());
+            let _ = self.write_latest_trace(&chunk, true);
+        }
     }
 
     #[cfg(not(test))]
-    fn write_latest_trace(md: &str) {
+    fn latest_trace_path() -> std::path::PathBuf {
         let log_dir = crate::AppConfig::config_path()
             .parent()
             .map(|p| p.join("logs"))
             .unwrap_or_else(|| std::env::temp_dir().join("buadive-logs"));
-        if std::fs::create_dir_all(&log_dir).is_ok() {
-            let _ = std::fs::write(log_dir.join("latest-trace.md"), md);
-        }
+        let _ = std::fs::create_dir_all(&log_dir);
+        log_dir.join("latest-trace.md")
+    }
+
+    fn write_latest_trace(&self, chunk: &str, append: bool) -> std::io::Result<()> {
+        use std::io::Write;
+        #[cfg(test)]
+        let Some(log) = &self.test_log else {
+            return Ok(());
+        };
+        #[cfg(test)]
+        let path = log.dir.join("latest-trace.md");
+        #[cfg(not(test))]
+        let path = Self::latest_trace_path();
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .append(append)
+            .truncate(!append)
+            .open(path)?;
+        file.write_all(chunk.as_bytes())?;
+        #[cfg(test)]
+        log.bytes_written.fetch_add(chunk.len(), Ordering::Relaxed);
+        Ok(())
     }
 
     pub fn update_goal(&self, run_id: &str, goal: impl Into<String>) {
@@ -647,13 +710,17 @@ impl TraceStore {
         let Some(run) = guard.iter_mut().rev().find(|r| r.run_id == run_id) else {
             return 0;
         };
-        let next_id = run.metrics.attempts.len() as u64 + 1;
+        let next_id = run.metrics.attempts.last().map_or(1, |a| a.attempt_id + 1);
         run.metrics.attempts.push(AttemptSpan {
             attempt_id: next_id,
             correlation,
             outcome: AttemptOutcome::InProgress,
             ..Default::default()
         });
+        if run.metrics.attempts.len() > MAX_ATTEMPTS_PER_RUN {
+            let drop_n = run.metrics.attempts.len() - MAX_ATTEMPTS_PER_RUN;
+            run.metrics.attempts.drain(0..drop_n);
+        }
         next_id
     }
 
@@ -714,11 +781,18 @@ impl TraceStore {
     }
 
     pub fn record_image_telemetry(&self, run_id: &str, entry: ImageTelemetry) {
-        self.update_metrics(run_id, |m| m.record_image(entry));
+        self.update_metrics(run_id, |m| {
+            m.record_image(entry);
+            if m.image_telemetry.len() > MAX_IMAGE_TELEMETRY_PER_RUN {
+                let drop_n = m.image_telemetry.len() - MAX_IMAGE_TELEMETRY_PER_RUN;
+                m.image_telemetry.drain(0..drop_n);
+            }
+        });
     }
 
     pub fn finish_run(&self, run_id: &str, success: bool, summary: impl Into<String>) {
-        let exported = {
+        // Snapshot the run under the write lock and render markdown strictly OUTSIDE the lock (#63)!
+        let snapshot = {
             let mut guard = self.inner.write();
             if let Some(run) = guard.iter_mut().rev().find(|r| r.run_id == run_id) {
                 let now = Utc::now();
@@ -728,23 +802,18 @@ impl TraceStore {
                 run.total_ms = Some(run.total_ms.unwrap_or(0) + (now - start).num_milliseconds().max(0) as u64);
                 run.success = Some(success);
                 run.summary = Some(summary.into());
-                Some(run.to_markdown())
+                Some(run.clone())
             } else {
                 None
             }
         };
         #[cfg(not(test))]
-        if let Some(md) = exported {
-            let log_dir = crate::AppConfig::config_path()
-                .parent()
-                .map(|p| p.join("logs"))
-                .unwrap_or_else(|| std::env::temp_dir().join("buadive-logs"));
-            if std::fs::create_dir_all(&log_dir).is_ok() {
-                let _ = std::fs::write(log_dir.join("latest-trace.md"), md);
-            }
+        if let Some(run) = snapshot {
+            let md = run.to_markdown();
+            let _ = self.write_latest_trace(&md, false);
         }
         #[cfg(test)]
-        let _ = exported;
+        let _ = snapshot;
     }
 
     pub fn runs(&self) -> Vec<RunTrace> {
@@ -919,4 +988,51 @@ fn discarded_frames_do_not_count_as_requested() {
     assert_eq!((m.provider_images_count,m.provider_image_bytes), (1,1234));
     assert!(!m.image_telemetry[0].provider_delivered);
     assert!(m.image_telemetry[1].provider_delivered);
+}
+
+#[test]
+fn trace_store_caps_events_and_appends_1k_tool_results() {
+    let dir = std::env::temp_dir().join(format!("buadive-trace-test-{}", Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    let log = Arc::new(TestTraceLog {
+        dir,
+        bytes_written: AtomicUsize::new(0),
+    });
+    let store = TraceStore {
+        test_log: Some(Arc::clone(&log)),
+        ..TraceStore::new()
+    };
+    let id = store.start_run(RunTrace::new("Stress test", "codex", "gpt-6-luna", "low"));
+    let event_count = 1000;
+    for i in 0..event_count {
+        let event = TraceEvent::new(
+            i,
+            TraceEventKind::ToolResult,
+            format!("trace-test-{i}"),
+            "ok",
+        )
+        .with_tool("click", serde_json::json!({"id": format!("e{i}")}))
+        .with_duration(12);
+        store.push_event(&id, event);
+    }
+
+    let markdown = std::fs::read_to_string(log.dir.join("latest-trace.md")).unwrap();
+    assert_eq!(
+        log.bytes_written.load(Ordering::Relaxed),
+        markdown.len(),
+        "trace bytes must be written only once before the run finishes"
+    );
+    let headings: Vec<_> = markdown
+        .lines()
+        .filter(|line| line.starts_with("### [Step "))
+        .collect();
+    let expected: Vec<_> = (0..event_count)
+        .map(|i| format!("### [Step {i}] trace-test-{i} (ToolResult)"))
+        .collect();
+    assert_eq!(headings, expected);
+
+    let run = store.get_run(&id).unwrap();
+    assert_eq!(run.events.len(), MAX_EVENTS_PER_RUN);
+    assert_eq!(run.dropped_events, event_count - MAX_EVENTS_PER_RUN);
+    assert!(run.to_markdown().contains("Compacted Older Events"));
 }

@@ -1,8 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 export type Info = {
-  settings: { model: string; visionModel: string; halfDuplex: boolean; localEars: boolean };
+  settings: { model: string; visionModel: string; halfDuplex: boolean; localEars: boolean; provider: string; providerModel: string; baseUrl: string };
   models: string[];
   visionModels: string[];
   hasKey: boolean;
@@ -17,10 +17,48 @@ export type Info = {
   manualAccess: boolean;
 };
 
+type Provider = {
+  id: string;
+  label: string;
+  model: string;
+  models: string[];
+  needsKey: boolean;
+  installed: boolean;
+  signedIn: boolean | null;
+  todo: string;
+};
+export const ready = (i: Info) => i.hasKey || i.settings.localEars || i.settings.provider !== "gemini";
+
 export function Settings({ info, onClose, onSaved }: { info: Info; onClose: () => void; onSaved: () => Promise<Info> }) {
   const [key, setKey] = useState("");
   const [settings, setSettings] = useState(info.settings);
   const [error, setError] = useState(info.keyError);
+
+  const [providers, setProviders] = useState<Provider[]>([]);
+  const [checked, setChecked] = useState(false);
+  const [test, setTest] = useState<{ text: string; state: "busy" | "ok" | "failed" } | null>(null);
+
+  const look = useCallback(async () => {
+    // Lần đầu trả ngay danh sách có sẵn, lần sau hỏi từng CLI nên mất vài giây.
+    setChecked(false);
+    setProviders(await invoke<Provider[]>("list_providers", { live: false }));
+    setProviders(await invoke<Provider[]>("list_providers", { live: true }));
+    setChecked(true);
+  }, []);
+  useEffect(() => void look().catch((e) => setError(String(e))), [look]);
+
+  const gemini = settings.provider === "gemini";
+  const chosen = providers.find((p) => p.id === settings.provider);
+  const savedHere = settings.provider === info.settings.provider && info.hasKey;
+  const wantsKey = gemini || !!chosen?.needsKey;
+  const change = (part: Partial<Info["settings"]>) => {
+    setTest(null);
+    setSettings({ ...settings, ...part });
+  };
+  const pick = (id: string) => {
+    setKey("");
+    change({ provider: id, providerModel: providers.find((p) => p.id === id)?.model ?? "" });
+  };
 
   const attempt = async (work: () => Promise<unknown>, close: boolean) => {
     try {
@@ -28,61 +66,119 @@ export function Settings({ info, onClose, onSaved }: { info: Info; onClose: () =
       setKey("");
       const next = await onSaved();
       setError(next.keyError);
-      if (close && (next.hasKey || next.settings.localEars)) onClose();
+      if (close && ready(next)) onClose();
     } catch (e) {
       setError(String(e));
     }
   };
   const save = () =>
     attempt(async () => {
+      if (key.trim()) await invoke("save_api_key", { provider: settings.provider, key });
       await invoke("save_settings", { settings });
-      if (key.trim()) await invoke("save_api_key", { key });
     }, true);
+  const tryIt = async () => {
+    setTest({ text: "Đang hỏi thử…", state: "busy" });
+    try {
+      setTest({ text: await invoke<string>("test_provider", { settings, key }), state: "ok" });
+    } catch (e) {
+      setTest({ text: String(e), state: "failed" });
+    }
+  };
 
   return (
     <main className="settings">
       <header>
         <h1>Cài đặt</h1>
-        {(info.hasKey || info.settings.localEars) && <button className="quiet" onClick={onClose}>Đóng</button>}
+        {ready(info) && <button className="quiet" onClick={onClose}>Đóng</button>}
       </header>
       <form onSubmit={(e) => { e.preventDefault(); void save(); }}>
-        <label className="check">
-          <input type="checkbox" checked={settings.localEars} onChange={(e) => setSettings({ ...settings, localEars: e.target.checked })} />
-          <span>Nghe ngay trên máy (TinyASR)<small>Lệnh ngắn như “mở Zalo”, “cuộn xuống” chạy ngay, không cần mạng hay key. Câu phức tạp mới gửi dạng chữ cho Gemini. Tắt đi nếu muốn Gemini nghe trực tiếp giọng bạn.</small></span>
-        </label>
         <label>
-          API key Gemini
-          <input type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)}
-            placeholder={info.hasKey ? "Đã lưu. Nhập để thay key khác" : "Dán key vào đây"} />
-          <small>Tạo key tại aistudio.google.com. Key được lưu trong kho mật khẩu của máy.</small>
+          Model trả lời
+          <select value={settings.provider} onChange={(e) => pick(e.target.value)}>
+            <option value="gemini">Gemini Live (nói chuyện nhanh nhất)</option>
+            {providers.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+          </select>
+          {!gemini && !chosen?.needsKey && <small>Dùng gói bạn đã đăng nhập trên máy này. Hạn mức và phí tính theo gói đó.</small>}
         </label>
-        {info.hasKey && (
-          <button type="button" className="quiet danger" onClick={() => void attempt(() => invoke("save_api_key", { key: "" }), false)}>
+
+        {chosen?.todo && (
+          <div className="notice">
+            {chosen.installed ? "Chưa dùng được. Chạy lệnh này trong Terminal:" : "Máy chưa cài. Chạy lệnh này trong Terminal:"}
+            <code>{chosen.todo}</code>
+            <span className="buttons">
+              <button type="button" onClick={() => void invoke("copy_text", { text: chosen.todo })}>Chép lệnh</button>
+              <button type="button" disabled={!checked} onClick={() => void look()}>{checked ? "Kiểm tra lại" : "Đang kiểm tra…"}</button>
+            </span>
+          </div>
+        )}
+        {chosen && !chosen.installed && !chosen.todo && <p className="notice">Máy chưa cài ứng dụng này.</p>}
+
+        {settings.provider === "openai-byok" && (
+          <label>
+            Địa chỉ API
+            <input value={settings.baseUrl} onChange={(e) => change({ baseUrl: e.target.value })} placeholder="Bỏ trống là OpenAI" spellCheck={false} />
+            <small>Model chạy trên máy: Ollama dùng http://localhost:11434/v1, LM Studio dùng http://localhost:1234/v1. OpenRouter: https://openrouter.ai/api/v1</small>
+          </label>
+        )}
+        {wantsKey && (
+          <label>
+            API key
+            <input type="password" autoComplete="off" value={key} onChange={(e) => { setKey(e.target.value); setTest(null); }}
+              placeholder={savedHere ? "Đã lưu. Nhập để thay key khác" : "Dán key vào đây"} />
+            <small>{gemini ? "Tạo key tại aistudio.google.com. " : settings.provider === "openai-byok" ? "Model chạy trên máy thì không cần key. " : "Tạo key tại platform.claude.com. "}Key được lưu trong kho mật khẩu của máy.</small>
+          </label>
+        )}
+        {wantsKey && savedHere && (
+          <button type="button" className="quiet danger" onClick={() => void attempt(() => invoke("save_api_key", { provider: settings.provider, key: "" }), false)}>
             Xoá key đã lưu
           </button>
         )}
-        <label>
-          Model
-          <select value={settings.model} onChange={(e) => setSettings({ ...settings, model: e.target.value })}>
-            {info.models.map((m) => <option key={m}>{m}</option>)}
-          </select>
-        </label>
-        <label>
-          Model chơi game
-          <select value={settings.visionModel} onChange={(e) => setSettings({ ...settings, visionModel: e.target.value })}>
-            {info.visionModels.map((m, i) => <option key={m} value={m}>{m} ({i === 0 ? "nhanh" : "suy nghĩ kỹ hơn"})</option>)}
-          </select>
-          <small>Chơi game gọi Gemini liên tục. Key miễn phí có thể hết lượt giữa ván.</small>
-        </label>
+
+        {gemini ? (
+          <>
+            <label>
+              Model
+              <select value={settings.model} onChange={(e) => change({ model: e.target.value })}>
+                {info.models.map((m) => <option key={m}>{m}</option>)}
+              </select>
+            </label>
+            <label>
+              Model chơi game
+              <select value={settings.visionModel} onChange={(e) => change({ visionModel: e.target.value })}>
+                {info.visionModels.map((m, i) => <option key={m} value={m}>{m} ({i === 0 ? "nhanh" : "suy nghĩ kỹ hơn"})</option>)}
+              </select>
+              <small>Chơi game gọi Gemini liên tục. Key miễn phí có thể hết lượt giữa ván.</small>
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={settings.localEars} onChange={(e) => change({ localEars: e.target.checked })} />
+              <span>Nghe ngay trên máy (TinyASR)<small>Lệnh ngắn như “mở Zalo”, “cuộn xuống” chạy ngay, không cần mạng hay key. Câu phức tạp mới gửi dạng chữ cho Gemini. Tắt đi nếu muốn Gemini nghe trực tiếp giọng bạn.</small></span>
+            </label>
+          </>
+        ) : (
+          <>
+            <label>
+              Tên model
+              <input list="models" value={settings.providerModel} onChange={(e) => change({ providerModel: e.target.value })} placeholder={chosen?.model} spellCheck={false} />
+              <datalist id="models">{chosen?.models.map((m) => <option key={m} value={m} />)}</datalist>
+              <small>Chọn trong danh sách hoặc tự gõ. Model nhỏ thường nhanh hơn. Chơi game cần model xem được ảnh.</small>
+            </label>
+            <div className="test">
+              <button type="button" disabled={test?.state === "busy"} onClick={() => void tryIt()}>Thử kết nối</button>
+              {test && <span className={test.state} role="status">{test.text}</span>}
+            </div>
+          </>
+        )}
         <label className="check">
-          <input type="checkbox" checked={settings.halfDuplex} onChange={(e) => setSettings({ ...settings, halfDuplex: e.target.checked })} />
+          <input type="checkbox" checked={settings.halfDuplex} onChange={(e) => change({ halfDuplex: e.target.checked })} />
           <span>Tắt mic khi Lee đang nói<small>Bật nếu dùng loa ngoài và Lee tự nghe thấy chính nó. Khi bật, bạn không chen ngang bằng giọng được.</small></span>
         </label>
         {error && <p className="notice error" role="alert">{error}</p>}
-        <button className="primary" disabled={!info.hasKey && !key.trim() && !settings.localEars}>Lưu</button>
+        <button className="primary" disabled={gemini && !savedHere && !key.trim() && !settings.localEars}>Lưu</button>
       </form>
       <Access info={info} onChanged={onSaved} />
-      <p className="privacy">{info.settings.localEars ? "Giọng nói được xử lý ngay trên máy, không gửi đi đâu. Với câu cần Gemini, lời bạn (dạng chữ) và chữ trong cửa sổ Lee đang thao tác được gửi tới Google." : "Khi bạn bật nghe, giọng nói và chữ trong cửa sổ Lee đang thao tác được gửi tới Google để xử lý."} Khi chơi game, ảnh của cửa sổ đó cũng được gửi. Ô mật khẩu và app quản lý mật khẩu không bao giờ được đọc. Khi đã dừng, mic tắt hẳn.</p>
+      <p className="privacy">{gemini && !settings.localEars
+        ? "Khi bạn bật nghe, giọng nói và chữ trong cửa sổ Lee đang thao tác được gửi tới Google để xử lý."
+        : `Giọng nói được xử lý ngay trên máy, không gửi đi đâu. Với câu phức tạp, lời bạn (dạng chữ) và chữ trong cửa sổ Lee đang thao tác được gửi tới ${gemini ? "Google" : chosen?.label ?? "model bạn chọn"}.`} Khi chơi game, ảnh của cửa sổ đó cũng được gửi. Ô mật khẩu và app quản lý mật khẩu không bao giờ được đọc. Khi đã dừng, mic tắt hẳn.</p>
     </main>
   );
 }

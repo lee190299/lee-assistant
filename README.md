@@ -1,6 +1,6 @@
 # Lee: trợ lý giọng nói tiếng Việt
 
-Bản 0.4: nói một câu, Lee mở app, đọc các nút trên cửa sổ, rồi bấm, gõ, cuộn, chờ và trả lời bằng giọng.
+Bản 0.5: nói một câu, Lee mở app, đọc các nút trên cửa sổ, rồi bấm, gõ, cuộn, chờ và trả lời bằng giọng.
 Với game và app tự vẽ giao diện, Lee nhìn ảnh cửa sổ rồi tự thao tác.
 macOS là nền tảng chính. Mã cho Windows đã có nhưng chưa chạy thử trên máy Windows.
 
@@ -46,7 +46,7 @@ Mặc định Lee nghe ngay trên máy bằng [TinyASR](https://github.com/dkara
 
 - **Lệnh ngắn** (mở, thoát app, vào trang quen thuộc, cuộn, âm lượng, tab, toàn màn hình, tạm dừng) làm ngay, không cần mạng hay API key.
   Danh sách nằm trong `crates/core/src/commands.rs`; thêm cách nói mới vào đó.
-- **Câu còn lại** gửi cho Gemini dưới dạng chữ. Âm thanh không rời khỏi máy; chữ trong cửa sổ đang thao tác thì có, khi Gemini cần đọc.
+- **Câu còn lại** gửi cho model bạn chọn dưới dạng chữ. Âm thanh không rời khỏi máy; chữ trong cửa sổ đang thao tác thì có, khi model cần đọc.
 - Phiên Gemini chỉ mở khi cần, nên tốn ít hơn.
 
 Tắt "Nghe ngay trên máy" trong Cài đặt để Gemini nghe trực tiếp như trước. Thử model với tệp ghi âm (WAV 16 kHz mono):
@@ -54,6 +54,25 @@ Tắt "Nghe ngay trên máy" trong Cài đặt để Gemini nghe trực tiếp n
 ```bash
 npm run models && cargo run --release -p oi-core --example try_ears -- src-tauri/models cau1.wav
 ```
+
+## Chọn model
+
+Cài đặt → "Model trả lời". Lớp kết nối lấy từ BUADive.
+
+| Lựa chọn | Cần gì |
+|---|---|
+| Gemini Live (mặc định) | API key Gemini. Trả lời bằng giọng của Gemini, nhanh nhất |
+| ChatGPT qua Codex | `npm install -g @openai/codex` rồi `codex login` |
+| Claude qua Claude Code | `npm install -g @anthropic-ai/claude-code` rồi `claude auth login`. Chỉ để tự dùng: Anthropic không cho app phân phối cho người khác dùng đăng nhập gói Claude |
+| Gemini qua Antigravity | CLI `agy`, rồi `agy login` |
+| API kiểu OpenAI | OpenAI, OpenRouter, hoặc model trên máy qua Ollama, LM Studio (không cần key) |
+| API Anthropic | API key |
+
+- Các model này trả về chữ; Lee đọc bằng giọng tiếng Việt của macOS. Muốn giọng hay hơn: Cài đặt hệ thống → Trợ năng → Nội dung đọc → tải thêm giọng tiếng Việt.
+- Mọi model đều đi qua cùng luật hỏi trước. Công cụ riêng của Claude Code bị tắt; Codex chạy ở chế độ chỉ đọc.
+- Không có OpenCode, Cursor, Kiro như BUADive, vì các CLI này có thể tự chạy lệnh trên máy mà không qua luật của Lee.
+
+Thử ngoài app: `cargo run -p oi-core --example try_mind` (liệt kê), hoặc thêm `-- codex "" "" "xin chào"`.
 
 ## Cách dừng
 
@@ -95,6 +114,9 @@ Trong 3 giây hãy chuyển sang cửa sổ cần thử. Cách này cho biết L
 | `crates/core/src/ears.rs` | Nghe tiếng Việt trên máy |
 | `crates/core/src/commands.rs` | Hiểu lệnh ngắn, không cần AI |
 | `crates/core/src/local.rs` | Chọn làm ngay hay gửi Gemini |
+| `crates/core/src/mind.rs` | Nối các model ngoài Gemini Live |
+| `crates/core/src/agent.rs` | Vòng làm việc với các model đó |
+| `crates/core/src/voice.rs` | Đọc câu trả lời bằng giọng của máy |
 | `crates/core/src/tools.rs` | Công cụ của AI và mức rủi ro |
 | `crates/core/src/screen.rs` | Đọc cửa sổ, bấm, gõ, cuộn |
 | `crates/core/src/scroll.rs` | Cuộn êm |
@@ -102,7 +124,7 @@ Trong 3 giây hãy chuyển sang cửa sổ cần thử. Cách này cho biết L
 | `crates/core/src/consent.rs` | Việc nào phải hỏi trước |
 | `crates/core/src/apps.rs` | Hiểu tên app tiếng Việt. Thêm cách gọi mới vào `ALIASES` |
 | `crates/core/src/platform/` | Phần riêng từng hệ điều hành |
-| `vendor/buadive/` | Ba crate của BUADive (MIT, © 2026 Ali Sharjeel) |
+| `vendor/buadive/` | Bốn crate của BUADive (MIT, © 2026 Ali Sharjeel) |
 | `vendor/tinyasr/` | TinyASR (Apache 2.0) |
 | `src-tauri/` | Cửa sổ, phím tắt, Keychain |
 | `src/` | Giao diện React, mic và loa |

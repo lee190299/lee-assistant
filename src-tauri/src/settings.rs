@@ -1,4 +1,5 @@
 //! API key nằm trong kho mật khẩu của hệ điều hành (Keychain); phần còn lại là JSON.
+use oi_core::mind;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -15,16 +16,31 @@ pub struct Settings {
     pub half_duplex: bool,
     /// Nghe bằng TinyASR trên máy; chỉ câu phức tạp mới gửi chữ cho Gemini.
     pub local_ears: bool,
+    /// "gemini" là Gemini Live; còn lại xem `oi_core::mind`.
+    pub provider: String,
+    pub provider_model: String,
+    /// Địa chỉ của API kiểu OpenAI. Bỏ trống là OpenAI.
+    pub base_url: String,
 }
+
+impl Settings {
+    /// Model khác chỉ nhận chữ, nên máy phải tự nghe.
+    pub fn hears_locally(&self) -> bool {
+        self.local_ears || self.provider != GEMINI
+    }
+}
+
+pub const GEMINI: &str = "gemini";
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { model: MODELS[0].into(), vision_model: VISION_MODELS[0].into(), half_duplex: false, local_ears: true }
+        Self { model: MODELS[0].into(), vision_model: VISION_MODELS[0].into(), half_duplex: false, local_ears: true, provider: GEMINI.into(), provider_model: String::new(), base_url: String::new() }
     }
 }
 
 fn known(s: &Settings) -> bool {
     MODELS.contains(&s.model.as_str()) && VISION_MODELS.contains(&s.vision_model.as_str())
+        && (s.provider == GEMINI || mind::known(&s.provider))
 }
 
 pub fn load(dir: &Path) -> Settings {
@@ -38,34 +54,42 @@ pub fn save(dir: &Path, settings: &Settings) -> Result<(), String> {
     if !known(settings) {
         return Err("Model không được hỗ trợ".into());
     }
+    let model = settings.provider_model.trim();
+    if model.len() > 120 || model.starts_with('-') || model.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Tên model không đúng dạng".into());
+    }
+    mind::check_base_url(&settings.base_url)?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let json = serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?;
     std::fs::write(dir.join("settings.json"), json).map_err(|e| e.to_string())
 }
 
-fn entry() -> Result<keyring::Entry, String> {
-    keyring::Entry::new("vn.oi.assistant", "gemini-api-key").map_err(|e| e.to_string())
+fn entry(provider: &str) -> Result<keyring::Entry, String> {
+    if provider != GEMINI && !mind::needs_key(provider) {
+        return Err("Nhà cung cấp này không dùng API key".into());
+    }
+    keyring::Entry::new("vn.oi.assistant", &format!("{provider}-api-key")).map_err(|e| e.to_string())
 }
 
-pub fn api_key() -> Result<Option<String>, String> {
-    match entry()?.get_password() {
+pub fn api_key(provider: &str) -> Result<Option<String>, String> {
+    match entry(provider)?.get_password() {
         Ok(key) => Ok(Some(key)),
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(e) => Err(format!("Không đọc được API key từ Keychain: {e}")),
     }
 }
 
-pub fn set_api_key(key: &str) -> Result<(), String> {
+pub fn set_api_key(provider: &str, key: &str) -> Result<(), String> {
     let key = key.trim();
     if key.is_empty() {
-        return match entry()?.delete_credential() {
+        return match entry(provider)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(e.to_string()),
         };
     }
-    // Key được ghép vào địa chỉ kết nối, nên chỉ nhận ký tự an toàn.
+    // Key được ghép vào địa chỉ kết nối hoặc tiêu đề HTTP, nên chỉ nhận ký tự an toàn.
     if !key.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
-        return Err("API key có ký tự lạ. Hãy sao chép lại từ Google AI Studio.".into());
+        return Err("API key có ký tự lạ. Hãy sao chép lại từ nơi tạo key.".into());
     }
-    entry()?.set_password(key).map_err(|e| format!("Không lưu được vào Keychain: {e}"))
+    entry(provider)?.set_password(key).map_err(|e| format!("Không lưu được vào Keychain: {e}"))
 }
