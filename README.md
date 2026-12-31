@@ -64,7 +64,7 @@ Cài đặt → "Model trả lời". Lớp kết nối lấy từ BUADive.
 | Gemini Live (mặc định) | API key Gemini. Trả lời bằng giọng của Gemini, nhanh nhất |
 | ChatGPT qua Codex | `npm install -g @openai/codex` rồi `codex login` |
 | Claude qua Claude Code | `npm install -g @anthropic-ai/claude-code` rồi `claude auth login`. Chỉ để tự dùng: Anthropic không cho app phân phối cho người khác dùng đăng nhập gói Claude |
-| Gemini qua Antigravity | CLI `agy`, rồi `agy login` |
+| Gemini qua Antigravity | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` (bản 1.5.28 trở lên) rồi `agy login` |
 | API kiểu OpenAI | OpenAI, OpenRouter, hoặc model trên máy qua Ollama, LM Studio (không cần key) |
 | API Anthropic | API key |
 

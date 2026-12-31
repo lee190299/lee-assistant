@@ -2782,7 +2782,7 @@ dependencies = [
 
 [[package]]
 name = "oi"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "chrono",
  "keyring",
@@ -2799,7 +2799,7 @@ dependencies = [
 
 [[package]]
 name = "oi-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

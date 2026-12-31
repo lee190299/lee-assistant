@@ -3,7 +3,7 @@
 use crate::sight::{Brain, BrainError, Move};
 use async_trait::async_trait;
 use buadive_core::{ByokConfig, ProviderKind, ReasoningEffort};
-use buadive_providers::{discovery, types::{ChatImage, TurnRequest}, ProviderEngine};
+use buadive_providers::{discovery, types::{ChatImage, ProviderStatus, TurnRequest}, ProviderEngine};
 use serde::{de::DeserializeOwned, Serialize};
 use std::{sync::{atomic::{AtomicU32, Ordering}, Arc, OnceLock}, time::Duration};
 
@@ -29,7 +29,7 @@ struct Offer {
 const OFFERS: &[Offer] = &[
     Offer { kind: ProviderKind::Codex, label: "ChatGPT (qua Codex)", model: "gpt-6.1-terra", hint: "npm install -g @openai/codex" },
     Offer { kind: ProviderKind::Claude, label: "Claude (qua Claude Code)", model: "claude-haiku-5-5", hint: "npm install -g @anthropic-ai/claude-code" },
-    Offer { kind: ProviderKind::Antigravity, label: "Gemini (qua Antigravity)", model: "gemini-helium", hint: "" },
+    Offer { kind: ProviderKind::Antigravity, label: "Gemini (qua Antigravity)", model: "gemini-helium", hint: "curl -fsSL https://antigravity.google/cli/install.sh | bash" },
     Offer { kind: ProviderKind::OpenAiByok, label: "API kiểu OpenAI, cả model trên máy", model: "gpt-5.4-mini", hint: "" },
     Offer { kind: ProviderKind::AnthropicByok, label: "API Anthropic", model: "claude-haiku-5-5", hint: "" },
 ];
@@ -59,23 +59,36 @@ pub struct Provider {
     pub installed: bool,
     /// `None` là không rõ.
     pub signed_in: Option<bool>,
+    /// Vì sao chưa dùng được; rỗng là dùng được.
+    pub why: String,
     /// Lệnh người dùng cần chạy trong Terminal, nếu có.
     pub todo: String,
+}
+
+/// Còn thiếu gì thì CLI mới dùng được, và lệnh để sửa.
+fn missing(s: &ProviderStatus, install: &str) -> (String, String) {
+    if s.kind.is_byok() {
+        Default::default()
+    } else if !s.installed {
+        ("Máy chưa cài".into(), install.into())
+    } else if let Some(old) = s.needs_update() {
+        (format!("Bản {} đã cũ, cần từ {} trở lên", old.installed, old.required), old.update_command.clone())
+    } else if s.signed_in == Some(false) {
+        ("Chưa đăng nhập".into(), s.login_command.clone())
+    } else {
+        Default::default()
+    }
 }
 
 /// `live` hỏi thẳng từng CLI xem có model nào, mất vài giây.
 pub async fn providers(live: bool) -> Vec<Provider> {
     let ask = OFFERS.iter().map(|o| async move {
         let s = discovery::discover_provider(o.kind.clone(), live, None).await;
-        let todo = if o.kind.is_byok() { String::new() }
-            else if !s.installed { o.hint.into() }
-            else if let Some(old) = s.needs_update() { format!("{} (bản {} đã cũ, cần cập nhật)", o.hint, old.installed) }
-            else if s.signed_in == Some(false) { s.login_command.clone() }
-            else { String::new() };
+        let (why, todo) = missing(&s, o.hint);
         Provider {
             id: o.kind.id(), label: o.label, model: o.model, needs_key: o.kind.is_byok(),
             models: s.models.into_iter().map(|m| m.id).collect(),
-            installed: s.installed, signed_in: s.signed_in, todo,
+            installed: s.installed, signed_in: s.signed_in, why, todo,
         }
     });
     futures_util::future::join_all(ask).await
@@ -139,8 +152,11 @@ impl EngineMind {
             return;
         }
         let s = discovery::discover_provider(self.kind.clone(), false, None).await;
-        let why = if !s.installed { "not found in path" } else if s.signed_in == Some(false) { "not logged in" } else { return };
-        let _ = self.blocked.set(explain(&self.kind, why));
+        let Some(offer) = OFFERS.iter().find(|o| o.kind == self.kind) else { return };
+        let (why, todo) = missing(&s, offer.hint);
+        if !why.is_empty() {
+            let _ = self.blocked.set(format!("{}: {why}. Chạy trong Terminal: {todo}", offer.label));
+        }
     }
 
     /// Tắt các CLI đang chạy nền.
@@ -255,6 +271,25 @@ mod tests {
         assert!(EngineMind::new("opencode", "", "", "").is_err());
         assert!(explain(&ProviderKind::Codex, "CLI 'codex' not found in PATH").contains("npm install"));
         assert!(explain(&ProviderKind::Claude, "Claude error: Not logged in").contains("claude auth login"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_old_cli_comes_with_its_update_command() {
+        use buadive_providers::cli_version::{check_version, CliVersion};
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("lee-agy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let agy = dir.join("agy");
+        std::fs::write(&agy, "#!/bin/sh\necho 1.0.15\n").unwrap();
+        std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let CliVersion::Outdated(old) = check_version(&ProviderKind::Antigravity, &agy).await else { panic!() };
+        let mut s = discovery::discover_provider(ProviderKind::Antigravity, false, None).await;
+        (s.installed, s.outdated) = (true, Some(old));
+        let (why, todo) = missing(&s, "cài");
+        assert!(why.contains("1.0.15") && why.contains("1.5.28"), "{why}");
+        assert!(todo.ends_with("agy update"), "{todo}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -25,6 +25,7 @@ type Provider = {
   needsKey: boolean;
   installed: boolean;
   signedIn: boolean | null;
+  why: string;
   todo: string;
 };
 export const ready = (i: Info) => i.hasKey || i.settings.localEars || i.settings.provider !== "gemini";
@@ -103,7 +104,7 @@ export function Settings({ info, onClose, onSaved }: { info: Info; onClose: () =
 
         {chosen?.todo && (
           <div className="notice">
-            {chosen.installed ? "Chưa dùng được. Chạy lệnh này trong Terminal:" : "Máy chưa cài. Chạy lệnh này trong Terminal:"}
+            {chosen.why}. Chạy lệnh này trong Terminal:
             <code>{chosen.todo}</code>
             <span className="buttons">
               <button type="button" onClick={() => void invoke("copy_text", { text: chosen.todo })}>Chép lệnh</button>
@@ -111,7 +112,6 @@ export function Settings({ info, onClose, onSaved }: { info: Info; onClose: () =
             </span>
           </div>
         )}
-        {chosen && !chosen.installed && !chosen.todo && <p className="notice">Máy chưa cài ứng dụng này.</p>}
 
         {settings.provider === "openai-byok" && (
           <label>
