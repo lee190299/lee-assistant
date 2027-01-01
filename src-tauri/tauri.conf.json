@@ -40,6 +40,7 @@
       "entitlements": "Entitlements.plist"
     },
     "resources": {
+      "../LICENSE": "licenses/Lee.txt",
       "../vendor/buadive/LICENSE": "licenses/BUADive.txt",
       "../vendor/buadive/assets/fonts/Inter-LICENSE.txt": "licenses/Inter.txt",
       "models/vi.tzf.gz": "models/vi.tzf.gz",

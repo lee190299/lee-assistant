@@ -2,6 +2,7 @@
   "name": "oi-assistant",
   "private": true,
   "version": "0.6.0",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "models": "node scripts/fetch-models.mjs",
