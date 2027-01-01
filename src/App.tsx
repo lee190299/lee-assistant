@@ -6,6 +6,7 @@ import { useAssistant, type Phase } from "./useAssistant";
 
 const STATUS: Record<Phase, string> = {
   off: "Bấm để nói",
+  standby: "Gọi “Hi Lee”",
   connecting: "Đang kết nối…",
   listening: "Đang nghe",
   thinking: "Đang nghĩ…",
@@ -19,7 +20,9 @@ export function App() {
   const [draft, setDraft] = useState("");
   const [copied, setCopied] = useState(false);
   const a = useAssistant(info?.settings.halfDuplex ?? false);
-  const on = a.phase !== "off";
+  const standby = a.phase === "standby";
+  const on = a.phase !== "off" && !standby;
+  const wakeOn = !!info?.settings.wake;
 
   const reload = useCallback(async () => {
     const next = await invoke<Info>("get_info");
@@ -37,10 +40,36 @@ export function App() {
     return () => window.removeEventListener("focus", onFocus);
   }, [reload]);
 
-  const toggle = () => (on ? a.stop() : void a.start(true));
+  // Bật "Hi Lee" thì cứ rảnh là quay lại chờ gọi. Gặp lỗi (như chưa có quyền mic) thì dừng, đợi người dùng.
+  const { start } = a;
+  const idle = wakeOn && !showSettings && a.phase === "off" && !a.notice?.error;
+  useEffect(() => {
+    if (idle) void start(true, undefined, true);
+  }, [idle, start]);
+
+  const setWake = async (next: boolean) => {
+    await invoke("set_wake", { on: next });
+    await reload(); // trước khi dừng, kẻo phiên chờ tự mở lại theo lựa chọn cũ
+    // Đang tắt mà bật lên thì phiên chờ tự mở, không có gì để dừng.
+    if (!next || a.phase !== "off") a.stop();
+  };
+  const toggleWake = useRef(setWake);
+  toggleWake.current = setWake;
+  const wakeNow = useRef(wakeOn);
+  wakeNow.current = wakeOn;
+  useEffect(() => {
+    const off = listen("toggle-wake", () => void toggleWake.current(!wakeNow.current));
+    return () => void off.then((f) => f());
+  }, []);
+  const learn = async () => {
+    await invoke("learn_wake", { heard: a.overheard });
+    a.stop(); // mở lại phiên chờ với lời gọi mới
+  };
+
+  const toggle = () => (standby ? void invoke("wake_up") : on ? a.stop() : void a.start(true));
   const wake = useRef(toggle);
   wake.current = () => {
-    if (!on) void a.start(true);
+    if (a.phase === "off") void a.start(true);
   };
   useEffect(() => {
     const off = listen("wake", () => wake.current());
@@ -82,6 +111,7 @@ export function App() {
         <h1>Lee</h1>
         <span>
           {a.items.length > 0 && <button className="quiet" onClick={copyLog} onBlur={() => setCopied(false)}>{copied ? "Đã chép" : "Chép nhật ký"}</button>}
+          <button className="quiet" role="switch" aria-checked={wakeOn} title="Mic luôn mở để chờ gọi; lời khác bị bỏ ngay trên máy" onClick={() => void setWake(!wakeOn)}>Hi Lee: {wakeOn ? "bật" : "tắt"}</button>
           <button className="quiet" onClick={() => { a.stop(); setShowSettings(true); }}>Cài đặt</button>
         </span>
       </header>
@@ -123,6 +153,12 @@ export function App() {
         </section>
       ))}
 
+      {standby && a.overheard && (
+        <div className="notice">
+          Vừa nghe: “{a.overheard}”
+          <button onClick={() => void learn()}>Đó là tôi gọi Lee</button>
+        </div>
+      )}
       {a.notice && <p className={a.notice.error ? "notice error" : "notice"} role="status">{a.notice.text}</p>}
 
       <footer>
@@ -131,7 +167,7 @@ export function App() {
         </button>
         <div className="status">
           <strong>{STATUS[a.phase]}</strong>
-          <small>{on ? "Esc hoặc bấm để dừng" : info.hotkeyOk ? "Phím tắt ⌥⇧Space" : "Phím tắt ⌥⇧Space đang bị app khác dùng"}</small>
+          <small>{on ? "Esc hoặc bấm để dừng" : standby ? "Hoặc bấm, hoặc ⌥⇧Space" : info.hotkeyOk ? "Phím tắt ⌥⇧Space" : "Phím tắt ⌥⇧Space đang bị app khác dùng"}</small>
         </div>
         <form onSubmit={(e) => { e.preventDefault(); send(draft); }}>
           <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Hoặc gõ lệnh…" aria-label="Gõ lệnh" />

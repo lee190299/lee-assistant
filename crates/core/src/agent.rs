@@ -56,6 +56,7 @@ pub(crate) fn system(cfg: &SessionConfig, tools: &Toolbox) -> String {
          - Nếu còn bước sau: để say rỗng, không có done.\n\
          - Gộp nhiều lệnh vào một lượt khi lệnh sau không cần nhìn kết quả lệnh trước. Bấm nút theo mã thì phải có mã từ kết quả mới nhất.\n\
          - Xong việc hoặc chỉ trò chuyện: điền say, để calls rỗng. say được đọc thành tiếng nên không dùng ký hiệu, đường dẫn hay danh sách.\n\
+         - Mic luôn mở nên có câu không dành cho bạn: người dùng nói chuyện với người khác, lẩm bẩm, hay tiếng TV. Nếu rõ là vậy thì im lặng: để say và calls rỗng.\n\
          - Bạn chỉ có các lệnh dưới đây; không dùng công cụ nào khác của mình.\n\nCác lệnh:{list}",
         instructions(cfg, tools)
     )
@@ -224,7 +225,7 @@ pub async fn run(
                 last_activity = Instant::now();
                 match item {
                     None => break None,
-                    Some(Input::Audio(_)) => {} // model này chỉ nhận chữ
+                    Some(Input::Audio(_) | Input::Wake) => {} // model này chỉ nhận chữ
                     Some(Input::Cancel) => {
                         if work.take().is_some() && busy { agent.mind.cancel().await; }
                         agent.stop_sight();

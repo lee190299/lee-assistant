@@ -1,5 +1,5 @@
 //! API key nằm trong kho mật khẩu của hệ điều hành (Keychain); phần còn lại là JSON.
-use oi_core::mind;
+use oi_core::{mind, wake};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -23,12 +23,16 @@ pub struct Settings {
     pub base_url: String,
     /// Giọng VieNeu-TTS đọc câu trả lời của các model đó, hoặc "system" là giọng macOS.
     pub voice: String,
+    /// Luôn chờ gọi "Hi Lee". Tắt sẵn, vì mic phải mở suốt.
+    pub wake: bool,
+    /// Cách máy chép lời gọi của riêng người dùng, do họ dạy.
+    pub wake_names: Vec<String>,
 }
 
 impl Settings {
     /// Model khác chỉ nhận chữ, nên máy phải tự nghe.
     pub fn hears_locally(&self) -> bool {
-        self.local_ears || self.provider != GEMINI
+        self.wake || self.local_ears || self.provider != GEMINI
     }
 }
 
@@ -36,7 +40,7 @@ pub const GEMINI: &str = "gemini";
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { model: MODELS[0].into(), vision_model: VISION_MODELS[0].into(), half_duplex: false, local_ears: true, provider: GEMINI.into(), provider_model: String::new(), base_url: String::new(), voice: "hai_dang".into() }
+        Self { model: MODELS[0].into(), vision_model: VISION_MODELS[0].into(), half_duplex: false, local_ears: true, provider: GEMINI.into(), provider_model: String::new(), base_url: String::new(), voice: "hai_dang".into(), wake: false, wake_names: Vec::new() }
     }
 }
 
@@ -63,6 +67,9 @@ pub fn save(dir: &Path, settings: &Settings) -> Result<(), String> {
     mind::check_base_url(&settings.base_url)?;
     if settings.voice.len() > 40 || !settings.voice.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return Err("Giọng đọc không đúng".into());
+    }
+    if settings.wake_names.len() > 12 || settings.wake_names.iter().any(|n| wake::lesson(n).as_ref() != Some(n)) {
+        return Err("Lời gọi đã dạy không đúng dạng".into());
     }
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let json = serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?;

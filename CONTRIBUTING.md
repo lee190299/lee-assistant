@@ -46,6 +46,7 @@ cargo run --release -p oi-core --example try_voice
 |---|---|
 | `crates/core/src/session.rs` | Phiên Gemini Live, nối lại, xác nhận |
 | `crates/core/src/ears.rs` | Nghe tiếng Việt trên máy |
+| `crates/core/src/wake.rs` | Nhận ra lời gọi "Hi Lee" |
 | `crates/core/src/commands.rs` | Hiểu lệnh ngắn, không cần AI |
 | `crates/core/src/local.rs` | Chọn làm ngay hay gửi Gemini |
 | `crates/core/src/mind.rs` | Nối các model ngoài Gemini Live |

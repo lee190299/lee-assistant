@@ -7,6 +7,7 @@ pub mod ears;
 pub mod local;
 pub mod mind;
 pub mod voice;
+pub mod wake;
 pub mod platform;
 pub mod screen;
 mod scroll;

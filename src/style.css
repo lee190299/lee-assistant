@@ -84,3 +84,5 @@ footer input { flex: 1; min-width: 0; }
   main { padding: 10px; justify-content: center; }
   main > :not(footer), footer form { display: none; }
 }
+.orb.standby { opacity: .6; }
+.learned { font-size: 14px; margin: 0; }

@@ -3,9 +3,9 @@ mod settings;
 mod shell;
 
 use base64::Engine;
-use oi_core::{ears::Ears, local, mind::{self, EngineMind, Mind, MindBrain}, voice::{self, LeeVoice, Vieneu, Voice, VoiceInfo, VoiceState}, platform::{self, Platform}, screen::{Desktop, Screen}, session::{self, Confirmations, Input, SessionConfig, UiEvent}, sight::{self, GeminiBrain}, tools::Toolbox};
+use oi_core::{ears::Ears, local, mind::{self, EngineMind, Mind, MindBrain}, voice::{self, LeeVoice, Vieneu, Voice, VoiceInfo, VoiceState}, platform::{self, Platform}, screen::{Desktop, Screen}, session::{self, Confirmations, Input, SessionConfig, UiEvent, Wake}, sight::{self, GeminiBrain}, tools::Toolbox};
 use settings::Settings;
-use std::{path::PathBuf, sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex}, time::Duration};
+use std::{path::PathBuf, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex}, time::Duration};
 use tauri::{ipc::Channel, path::BaseDirectory, menu::{Menu, MenuItem}, tray::TrayIconBuilder, AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tokio::sync::mpsc;
@@ -18,6 +18,8 @@ struct Running {
     input: mpsc::Sender<Input>,
     confirms: Arc<Confirmations>,
     stop: CancellationToken,
+    /// Đang chờ gọi "Hi Lee".
+    asleep: Arc<AtomicBool>,
 }
 
 struct AppState {
@@ -55,6 +57,11 @@ impl AppState {
             let dir = app.path().resolve("models", BaseDirectory::Resource).map_err(|e| e.to_string())?;
             tauri::async_runtime::spawn_blocking(move || Ears::load(&dir)).await.map_err(|e| e.to_string())?
         }).await.cloned()
+    }
+    /// Gọi dậy nếu đang chờ.
+    fn nudge(&self) -> bool {
+        self.running.lock().unwrap().as_ref()
+            .is_some_and(|r| r.asleep.load(Ordering::Relaxed) && r.input.try_send(Input::Wake).is_ok())
     }
     fn stop(&self) -> bool {
         self.running.lock().unwrap().take().map(|r| r.stop.cancel()).is_some()
@@ -262,7 +269,7 @@ async fn test_provider(settings: Settings, key: String) -> Result<String, String
 }
 
 #[tauri::command]
-fn start_session(app: AppHandle, state: State<AppState>, events: Channel<UiEvent>) -> Result<(), String> {
+fn start_session(app: AppHandle, state: State<AppState>, events: Channel<UiEvent>, asleep: bool) -> Result<(), String> {
     let saved = settings::load(&config_dir(&app)?);
     let local_ears = saved.hears_locally();
     let other = saved.provider != settings::GEMINI;
@@ -297,21 +304,38 @@ fn start_session(app: AppHandle, state: State<AppState>, events: Channel<UiEvent
         endpoint,
         api_key,
         model: saved.model,
-        now: chrono::Local::now().format("%H:%M, ngày %d/%m/%Y").to_string(),
+        now: || chrono::Local::now().format("%H:%M, ngày %d/%m/%Y").to_string(),
         idle_after: Duration::from_secs(60),
         confirm_within: Duration::from_secs(30),
         heard_locally: local_ears,
+        wake: saved.wake.then(|| Wake { learned: saved.wake_names, attention: Duration::from_secs(20), asleep }),
         mind: minds.as_ref().map(|(talk, _)| talk.clone() as Arc<dyn Mind>),
         voice: Arc::new(LeeVoice { vieneu, name: saved.voice }),
     };
     let (input, input_rx) = mpsc::channel(128);
     let confirms = Arc::new(Confirmations::default());
     let stop = CancellationToken::new();
+    let dozing = Arc::new(AtomicBool::new(asleep && local_ears));
     let id = state.next.fetch_add(1, Ordering::Relaxed);
     state.stop();
-    *state.running.lock().unwrap() = Some(Running { id, input, confirms: confirms.clone(), stop: stop.clone() });
+    *state.running.lock().unwrap() = Some(Running { id, input, confirms: confirms.clone(), stop: stop.clone(), asleep: dozing.clone() });
 
+    let handle = app.clone();
+    let peeking = AtomicBool::new(false); // cửa sổ vốn ẩn, chỉ hiện ra vì được gọi
     let ui: session::Ui = Arc::new(move |event| {
+        match event {
+            UiEvent::Woke | UiEvent::Listening => dozing.store(false, Ordering::Relaxed),
+            UiEvent::Standby => dozing.store(true, Ordering::Relaxed),
+            _ => {}
+        }
+        if event == UiEvent::Woke && peek(&handle) {
+            peeking.store(true, Ordering::Relaxed);
+        }
+        if event == UiEvent::Standby && peeking.swap(false, Ordering::Relaxed) {
+            if let Some(w) = handle.get_webview_window("main") {
+                let _ = w.hide();
+            }
+        }
         let _ = events.send(event);
     });
     let tools = state.tools().with_brain(brain);
@@ -336,6 +360,34 @@ fn start_session(app: AppHandle, state: State<AppState>, events: Channel<UiEvent
         }
     });
     Ok(())
+}
+
+/// Bấm nút tròn khi đang chờ gọi.
+#[tauri::command]
+fn wake_up(state: State<AppState>) {
+    state.nudge();
+}
+
+/// Bật, tắt việc luôn chờ gọi "Hi Lee".
+#[tauri::command]
+fn set_wake(app: AppHandle, on: bool) -> Result<(), String> {
+    let dir = config_dir(&app)?;
+    settings::save(&dir, &Settings { wake: on, ..settings::load(&dir) })
+}
+
+/// Nhớ thêm một cách máy chép lời gọi của người dùng.
+#[tauri::command]
+fn learn_wake(app: AppHandle, heard: String) -> Result<(), String> {
+    let name = oi_core::wake::lesson(&heard).ok_or("Lời gọi cần từ 2 đến 4 tiếng")?;
+    let dir = config_dir(&app)?;
+    let mut saved = settings::load(&dir);
+    if !saved.wake_names.contains(&name) {
+        saved.wake_names.push(name);
+        if saved.wake_names.len() > 12 {
+            saved.wake_names.remove(0);
+        }
+    }
+    settings::save(&dir, &saved)
 }
 
 #[tauri::command]
@@ -374,7 +426,19 @@ fn show(app: &AppHandle) {
     }
 }
 
-/// Đánh thức. Bước 3 sẽ gọi cùng hàm này khi nghe thấy từ khoá.
+/// Hiện cửa sổ đang ẩn khi được gọi bằng giọng, không giành bàn phím. Trả `true` nếu vừa hiện.
+fn peek(app: &AppHandle) -> bool {
+    let Some(w) = app.get_webview_window("main") else { return false };
+    if w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false) {
+        return false;
+    }
+    app.state::<AppState>().screen.remember_front();
+    let _ = w.show();
+    let _ = w.unminimize();
+    true
+}
+
+/// Đánh thức bằng phím tắt.
 fn wake(app: &AppHandle) {
     app.state::<AppState>().screen.remember_front();
     show(app);
@@ -388,14 +452,15 @@ fn main() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _, event| {
                     // Đang chạy thì phím tắt dừng ngay trong lõi, kể cả khi giao diện bị treo.
-                    if event.state() == ShortcutState::Pressed && !app.state::<AppState>().stop() {
+                    // Đang chờ gọi thì phím tắt là một cách gọi.
+                    if event.state() == ShortcutState::Pressed && (app.state::<AppState>().nudge() || !app.state::<AppState>().stop()) {
                         wake(app);
                     }
                 })
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
-            get_info, reveal_app, request_access, reset_access, restart, copy_text, save_settings, save_api_key, list_providers, test_provider, list_voices, try_voice, start_session, stop_session, send_audio, send_text, answer_confirm
+            get_info, reveal_app, request_access, reset_access, restart, copy_text, save_settings, save_api_key, list_providers, test_provider, list_voices, try_voice, start_session, wake_up, set_wake, learn_wake, stop_session, send_audio, send_text, answer_confirm
         ])
         .setup(|app| {
             app.manage(AppState::new(app.handle().clone()));
@@ -403,13 +468,15 @@ fn main() {
             *app.state::<AppState>().hotkey_ok.lock().unwrap() = ok;
 
             let open = MenuItem::with_id(app, "open", "Mở Lee", true, None::<&str>)?;
+            let pause = MenuItem::with_id(app, "wake", "Bật/tắt chờ gọi “Hi Lee”", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Thoát", true, None::<&str>)?;
             TrayIconBuilder::new()
                 .icon_templated(tauri::include_image!("icons/tray.png"))
                 .tooltip("Lee")
-                .menu(&Menu::with_items(app, &[&open, &quit])?)
+                .menu(&Menu::with_items(app, &[&open, &pause, &quit])?)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => show(app),
+                    "wake" => { let _ = app.emit("toggle-wake", ()); }
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -419,9 +486,11 @@ fn main() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                // Đóng cửa sổ là dừng nghe. Chỉ khi người dùng đã bật chờ gọi thì giao diện mới mở lại phiên chờ,
+                // và phiên đó chỉ nhận đúng lời gọi.
                 if let Some(state) = window.try_state::<AppState>() {
                     state.stop();
-                } // không bao giờ nghe khi đã đóng cửa sổ
+                }
                 let _ = window.hide();
             }
         })

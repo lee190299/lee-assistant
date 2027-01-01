@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Audio } from "./audio";
 
 export type Info = {
-  settings: { model: string; visionModel: string; halfDuplex: boolean; localEars: boolean; provider: string; providerModel: string; baseUrl: string; voice: string };
+  settings: { model: string; visionModel: string; halfDuplex: boolean; localEars: boolean; provider: string; providerModel: string; baseUrl: string; voice: string; wake: boolean; wakeNames: string[] };
   models: string[];
   visionModels: string[];
   hasKey: boolean;
@@ -170,7 +170,7 @@ export function Settings({ info, onClose, onSaved }: { info: Info; onClose: () =
               <small>Chơi game gọi Gemini liên tục. Key miễn phí có thể hết lượt giữa ván.</small>
             </label>
             <label className="check">
-              <input type="checkbox" checked={settings.localEars} onChange={(e) => change({ localEars: e.target.checked })} />
+              <input type="checkbox" checked={settings.localEars || settings.wake} disabled={settings.wake} onChange={(e) => change({ localEars: e.target.checked })} />
               <span>Nghe ngay trên máy (TinyASR)<small>Lệnh ngắn như “mở Zalo”, “cuộn xuống” chạy ngay, không cần mạng hay key. Câu phức tạp mới gửi dạng chữ cho Gemini. Tắt đi nếu muốn Gemini nghe trực tiếp giọng bạn.</small></span>
             </label>
           </>
@@ -206,6 +206,16 @@ export function Settings({ info, onClose, onSaved }: { info: Info; onClose: () =
           </>
         )}
         <label className="check">
+          <input type="checkbox" checked={settings.wake} onChange={(e) => change({ wake: e.target.checked })} />
+          <span>Luôn chờ gọi “Hi Lee”<small>Mic mở suốt khi app chạy, kể cả lúc đóng cửa sổ. Mọi lời trước khi gọi chỉ được nghe trên máy rồi bỏ, không lưu, không gửi đi. Gọi xong, Lee nghe tiếp đến khi yên lặng 20 giây.</small></span>
+        </label>
+        {settings.wakeNames.length > 0 && (
+          <p className="learned">
+            Lời gọi đã dạy: {settings.wakeNames.map((n) => `“${n}”`).join(", ")}{" "}
+            <button type="button" className="quiet danger" onClick={() => change({ wakeNames: [] })}>Quên hết</button>
+          </p>
+        )}
+        <label className="check">
           <input type="checkbox" checked={settings.halfDuplex} onChange={(e) => change({ halfDuplex: e.target.checked })} />
           <span>Tắt mic khi Lee đang nói<small>Bật nếu dùng loa ngoài và Lee tự nghe thấy chính nó. Khi bật, bạn không chen ngang bằng giọng được.</small></span>
         </label>
@@ -213,7 +223,7 @@ export function Settings({ info, onClose, onSaved }: { info: Info; onClose: () =
         <button className="primary" disabled={gemini && !savedHere && !key.trim() && !settings.localEars}>Lưu</button>
       </form>
       <Access info={info} onChanged={onSaved} />
-      <p className="privacy">{gemini && !settings.localEars
+      <p className="privacy">{gemini && !settings.localEars && !settings.wake
         ? "Khi bạn bật nghe, giọng nói và chữ trong cửa sổ Lee đang thao tác được gửi tới Google để xử lý."
         : `Giọng nói được xử lý ngay trên máy, không gửi đi đâu. Với câu phức tạp, lời bạn (dạng chữ) và chữ trong cửa sổ Lee đang thao tác được gửi tới ${gemini ? "Google" : chosen?.label ?? "model bạn chọn"}.`} Khi chơi game, ảnh của cửa sổ đó cũng được gửi. Ô mật khẩu và app quản lý mật khẩu không bao giờ được đọc. Khi đã dừng, mic tắt hẳn.</p>
     </main>

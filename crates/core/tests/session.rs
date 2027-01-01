@@ -109,7 +109,7 @@ async fn rig(idle_ms: u64, confirm_ms: u64) -> Rig {
     let stop = CancellationToken::new();
     let cfg = SessionConfig {
         endpoint: format!("ws://{}/live", listener.local_addr().unwrap()), api_key: "k".into(),
-        model: "test".into(), now: "nay".into(),
+        model: "test".into(), now: || "nay".into(), wake: None,
         idle_after: Duration::from_millis(idle_ms), confirm_within: Duration::from_millis(confirm_ms), heard_locally: false, mind: None, voice: Arc::new(oi_core::voice::Silent),
     };
     tokio::spawn(run(cfg, Toolbox::new(mac.clone(), screen.clone()).with_brain(Arc::new(Player)), Arc::new(move |e| { let _ = etx.send(e); }), irx, confirms.clone(), stop.clone()));
@@ -358,12 +358,14 @@ async fn a_long_scroll_stops_midway() {
 }
 
 // ---- Nghe trên máy ----
+use oi_core::session::Wake;
 use oi_core::{ears::{Ear, Heard}, local, mind::Mind};
 type Voice = mpsc::UnboundedSender<Heard>;
 
 /// Như `rig`, nhưng câu nói tới từ một "tai" giả. `key` rỗng là chưa có API key.
 async fn local_rig(key: &str, idle_ms: u64) -> (Rig, Voice) { local_rig_with(key, idle_ms, None).await }
-async fn local_rig_with(key: &str, idle_ms: u64, mind: Option<Arc<dyn Mind>>) -> (Rig, Voice) {
+async fn local_rig_with(key: &str, idle_ms: u64, mind: Option<Arc<dyn Mind>>) -> (Rig, Voice) { wake_rig(key, idle_ms, mind, None).await }
+async fn wake_rig(key: &str, idle_ms: u64, mind: Option<Arc<dyn Mind>>, wake: Option<Wake>) -> (Rig, Voice) {
     let mut r = rig(5000, 1000).await;
     r.stop.cancel(); // bỏ phiên đám mây mà `rig` mở sẵn
     r.until(|e| matches!(e, UiEvent::Ended { .. })).await;
@@ -375,13 +377,13 @@ async fn local_rig_with(key: &str, idle_ms: u64, mind: Option<Arc<dyn Mind>>) ->
     std::mem::forget(kept);
     (r.events, r.input, r.stop) = (events, input, CancellationToken::new());
     let cfg = SessionConfig {
-        endpoint: format!("ws://{}/live", r.listener.local_addr().unwrap()), api_key: key.into(), model: "test".into(), now: "nay".into(),
+        endpoint: format!("ws://{}/live", r.listener.local_addr().unwrap()), api_key: key.into(), model: "test".into(), now: || "nay".into(), wake,
         idle_after: Duration::from_millis(idle_ms), confirm_within: Duration::from_millis(1000), heard_locally: true, mind, voice: Arc::new(Beeper),
     };
     let tools = Toolbox::new(r.mac.clone(), r.screen.clone()).with_brain(Arc::new(Player));
     tokio::spawn(local::run(cfg, tools, Arc::new(move |e| { let _ = etx.send(e); }), irx, r.confirms.clone(), r.stop.clone(),
         Ear { audio, heard }, vec![app("Zalo"), app("Notes")]));
-    r.until(|e| *e == UiEvent::Listening).await;
+    r.until(|e| matches!(e, UiEvent::Listening | UiEvent::Standby)).await;
     (r, voice)
 }
 fn done(e: &UiEvent) -> bool { matches!(e, UiEvent::ToolFinished { .. }) }
@@ -565,4 +567,69 @@ async fn talks_to_an_openai_style_server_on_this_machine() {
     let seen = seen.lock().unwrap();
     assert!(seen[0].contains("POST /v1/chat/completions") && seen[0].contains("qwen3"));
     assert!(seen[1].contains("Chào bạn") && seen[1].contains("data:image/jpeg;base64,AAAA"));
+}
+
+// ---- Gọi "Hi Lee" ----
+fn nap(ms: u64) -> Option<Wake> { Some(Wake { learned: vec!["ha ly".into()], attention: Duration::from_millis(ms), asleep: true }) }
+
+#[tokio::test]
+async fn hears_nothing_until_called() {
+    let (mut r, voice) = wake_rig("", 5000, None, nap(60_000)).await;
+    for said in ["Mở Zalo.", "Tối nay ăn gì nhỉ, mình đi siêu thị nhé?", "Hai ly nước cam nhé."] {
+        voice.send(Heard::Partial(said.into())).unwrap();
+        voice.send(Heard::Pause).unwrap();
+        voice.send(Heard::Final(said.into())).unwrap();
+    }
+    voice.send(Heard::Final("Hạ lì".into())).unwrap();
+    let next = r.until(|e| !matches!(e, UiEvent::Hearing { .. })).await;
+    assert_eq!(next, UiEvent::Overheard { text: "Mở Zalo.".into() }); // chỉ cụm ngắn, để người dùng có thể dạy
+    r.until(|e| *e == UiEvent::Overheard { text: "Hạ lì".into() }).await;
+    assert!(r.log().is_empty());
+
+    // Gọi rồi ngừng, rồi mới ra lệnh.
+    voice.send(Heard::Partial("Hai ly".into())).unwrap();
+    voice.send(Heard::Pause).unwrap();
+    r.until(|e| *e == UiEvent::Woke).await;
+    voice.send(Heard::Final("Hai ly.".into())).unwrap();
+    voice.send(Heard::Final("Mở Zalo.".into())).unwrap();
+    r.until(done).await;
+    assert_eq!(r.log(), ["open Zalo"]);
+}
+
+#[tokio::test]
+async fn call_and_command_in_one_breath_then_back_to_sleep() {
+    let (mut r, voice) = wake_rig("", 300, None, nap(300)).await;
+    voice.send(Heard::Partial("Hi Lee".into())).unwrap();
+    r.until(|e| *e == UiEvent::Woke).await;
+    voice.send(Heard::Final("Hi Lee, mở ghi chú.".into())).unwrap();
+    assert_eq!(r.until(|e| matches!(e, UiEvent::UserText { .. })).await, UiEvent::UserText { text: "mở ghi chú.".into() });
+    r.until(done).await;
+    r.until(|e| *e == UiEvent::Standby).await; // hết việc thì tự quay lại chờ, không tắt hẳn
+    voice.send(Heard::Final("Mở Zalo.".into())).unwrap();
+    r.until(|e| matches!(e, UiEvent::Overheard { .. })).await;
+    assert_eq!(r.log(), ["open Notes"]);
+    r.input.send(Input::Wake).await.unwrap(); // phím tắt cũng gọi được
+    r.until(|e| *e == UiEvent::Woke).await;
+}
+
+#[tokio::test]
+async fn stays_awake_while_working_and_sleeps_when_told() {
+    let mind = Arc::new(Script { replies: Mutex::new(vec![r#"{"say":"Dạ"}"#]), slow: Mutex::new(true), ..Default::default() });
+    let (mut r, voice) = wake_rig("", 200, Some(mind), nap(200)).await;
+    voice.send(Heard::Final("Lee ơi, mai trời có mưa không?".into())).unwrap();
+    r.until(|e| *e == UiEvent::Thinking { on: true }).await;
+    let early = tokio::time::timeout(Duration::from_millis(900), r.until(|e| *e == UiEvent::Standby)).await;
+    assert!(early.is_err(), "không được ngủ khi model chưa trả lời");
+    voice.send(Heard::Final("Cảm ơn Lee".into())).unwrap();
+    r.until(|e| *e == UiEvent::Standby).await;
+}
+
+#[tokio::test]
+async fn a_mistaken_call_is_taken_back() {
+    let (mut r, voice) = wake_rig("", 5000, None, nap(60_000)).await;
+    voice.send(Heard::Partial("Hai ly".into())).unwrap();
+    voice.send(Heard::Pause).unwrap();
+    r.until(|e| *e == UiEvent::Woke).await;
+    voice.send(Heard::Final("Hai ly nước cam nhé.".into())).unwrap();
+    r.until(|e| *e == UiEvent::Standby).await;
 }

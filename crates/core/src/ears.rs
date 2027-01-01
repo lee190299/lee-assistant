@@ -58,6 +58,39 @@ fn patience(text: &str) -> f32 {
     }
 }
 
+/// Phòng yên thì cho model nghỉ, vì Lee có thể chờ gọi cả ngày. Chỉ so độ to, nên rất nhẹ.
+struct Gate {
+    /// Độ ồn nền của phòng, tự theo dõi.
+    floor: f32,
+    /// Nửa giây gần nhất, để không mất chữ đầu câu khi mở lại.
+    recent: std::collections::VecDeque<Vec<f32>>,
+}
+
+impl Gate {
+    fn new() -> Self {
+        Self { floor: 0.01, recent: Default::default() }
+    }
+
+    /// Trả tiếng cần đưa cho model; rỗng là cứ nghỉ. `resting`: model không dở câu nào.
+    fn pass(&mut self, samples: Vec<f32>, resting: bool) -> Vec<f32> {
+        let loud = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len().max(1) as f32).sqrt();
+        let wakes = loud > (self.floor * 1.8).max(0.0008);
+        // Nền giảm theo ngay, tăng thì từ từ (gấp đôi sau khoảng 6 giây ồn đều).
+        self.floor = if loud < self.floor { self.floor * 0.7 + loud * 0.3 } else { (self.floor * 1.01).max(1e-5) };
+        if resting && !wakes {
+            self.recent.push_back(samples);
+            if self.recent.len() > 7 { self.recent.pop_front(); }
+            return Vec::new();
+        }
+        let mut all: Vec<f32> = self.recent.drain(..).flatten().collect();
+        all.extend(samples);
+        all
+    }
+}
+
+/// Im lặng từng này giây mà không dở câu nào thì model được nghỉ.
+const REST: f32 = 1.5;
+
 impl Ears {
     pub fn load(dir: &Path) -> Res<Self> {
         let (asr, vad) = (unzip(&dir.join("vi.tzf.gz"))?, unzip(&dir.join("silero_vad.onnx.gz"))?);
@@ -84,8 +117,14 @@ impl Ears {
             // Model chốt dần từng khúc của câu dài; câu chỉ xong khi không còn chữ nào để ngỏ.
             let mut settled: Vec<tinyasr::Word> = Vec::new();
             let (mut latest, mut paused) = (String::new(), false);
+            let mut gate = Gate::new();
             while let Ok(mut samples) = incoming.recv() {
                 samples.extend(incoming.try_iter().flatten()); // máy bận thì gộp lại cho kịp
+                let resting = session.quiet() >= REST && latest.is_empty() && settled.is_empty();
+                let samples = gate.pass(samples, resting);
+                if samples.is_empty() {
+                    continue;
+                }
                 let mut news = Vec::new();
                 for event in session.push(&samples) {
                     match event {
@@ -131,7 +170,19 @@ impl Ears {
 
 #[cfg(test)]
 mod tests {
-    use super::patience;
+    use super::{patience, Gate};
+
+    #[test]
+    fn rests_in_a_quiet_room_and_keeps_the_first_word() {
+        let noise = |level: f32| vec![level; 1280];
+        let mut gate = Gate::new();
+        for _ in 0..60 { gate.pass(noise(0.002), true); }
+        assert!(gate.pass(noise(0.002), true).is_empty());
+        assert_eq!(gate.pass(noise(0.01), true).len(), 1280 * 8); // kèm nửa giây trước đó
+        assert_eq!(gate.pass(noise(0.002), false).len(), 1280); // đang dở câu thì không bỏ gì
+        for _ in 0..200 { gate.pass(noise(0.02), true); } // quạt bật lên: quen dần rồi lại nghỉ
+        assert!(gate.pass(noise(0.02), true).is_empty());
+    }
 
     #[test]
     fn waits_longer_for_unfinished_thoughts() {

@@ -71,6 +71,17 @@ Từ macOS 27.3, trang Trợ năng tên là **System & App Protection Override**
 
 **Cập nhật bản mới:** `git pull` rồi `npm run mac`.
 
+## Gọi "Hi Lee"
+
+Bấm **Hi Lee: tắt** ở đầu cửa sổ để bật. Từ đó chỉ cần gọi **"Hi Lee"** hoặc **"Lee ơi"**, chờ tiếng *ting* rồi nói.
+Lee nghe tiếp đến khi yên lặng 20 giây, rồi quay lại chờ. Nói "cảm ơn Lee" để Lee nghỉ ngay.
+
+- **Lee không nghe ra?** Model nghe chỉ biết tiếng Việt nên có khi chép "Hi Lee" thành "hà ly". Khi đó trên màn hình hiện
+  *Vừa nghe: "Hà ly"*; bấm **Đó là tôi gọi Lee** để dạy. Dạy vài lần là quen giọng bạn.
+- Mic mở suốt khi bật, kể cả lúc đóng cửa sổ, nên macOS luôn hiện chấm cam. Mọi lời trước khi gọi chỉ được nghe trên máy rồi bỏ:
+  không lưu, không gửi đi.
+- Tắt nhanh: bấm lại nút đó, hoặc chọn **Bật/tắt chờ gọi "Hi Lee"** ở biểu tượng Lee trên thanh menu.
+
 ## Chọn model
 
 Vào **Cài đặt → Model trả lời**, chọn rồi **Lưu**. Với lựa chọn khác Gemini Live, có nút **Thử kết nối**.
@@ -96,6 +107,7 @@ Lần đầu Lee tải thêm khoảng 186 MB từ Hugging Face; trong lúc chờ
 
 | Dữ liệu | Đi đâu |
 |---|---|
+| Lời nói khi đang chờ "Hi Lee" | Chỉ nghe trên máy rồi bỏ |
 | Giọng nói | Xử lý ngay trên máy. Chỉ gửi tới Google nếu bạn chọn Gemini Live **và** tắt "Nghe ngay trên máy" |
 | Câu phức tạp (dạng chữ) | Gửi tới model bạn chọn |
 | Chữ trong cửa sổ đang thao tác | Gửi tới model khi nó cần đọc màn hình |
@@ -114,7 +126,7 @@ Lee **luôn hỏi và chờ bạn bấm Đồng ý** trước khi:
 
 Lee không thao tác trong ô mật khẩu và app quản lý mật khẩu. Các luật này dựa vào tên nút nên không thể đúng mọi lúc: hãy để mắt khi Lee làm việc.
 
-**Dừng ngay:** nói "dừng lại", hoặc nhấn **⌥⇧Space**, **Esc**, nút tròn. Mic tự tắt khi lâu không nghe thấy gì.
+**Dừng ngay:** nói "dừng lại", hoặc nhấn **⌥⇧Space**, **Esc**, nút tròn. Mic tự tắt khi lâu không nghe thấy gì, trừ khi bạn bật "Hi Lee".
 
 Đừng cho Lee chơi game online có xếp hạng: nhiều game khoá tài khoản dùng công cụ tự chơi.
 
@@ -133,8 +145,7 @@ Khi báo lỗi, đọc lại nhật ký và xoá thông tin riêng trước khi 
 
 ## Chưa làm được
 
-- Gọi "Lee ơi" để đánh thức: hiện phải bấm nút hoặc phím tắt.
-- Phân biệt lúc bạn nói với Lee và lúc nói chuyện với người khác.
+- Phân biệt chắc chắn lúc bạn nói với Lee và lúc nói chuyện với người khác. Sau khi được gọi, Lee nghe mọi lời cho tới khi yên lặng 20 giây.
 - Điều khiển đèn, quạt và thiết bị trong nhà.
 - Windows và điện thoại.
 

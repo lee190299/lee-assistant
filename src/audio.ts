@@ -3,12 +3,15 @@ import { decodePcm16, Downsampler, encodePcm16 } from "./pcm";
 const SEND_RATE = 16000;
 const CHUNK = SEND_RATE * 0.08;
 
+const processing = (on: boolean) => ({ echoCancellation: on, noiseSuppression: on, autoGainControl: on });
+
 export class Audio {
   /** Bật khi dùng loa ngoài: không gửi mic lúc trợ lý đang nói. */
   halfDuplex = false;
   private playing = new Set<AudioBufferSourceNode>();
   private playUntil = 0;
   private closed = false;
+  private conversing = true;
 
   private constructor(
     private context: AudioContext,
@@ -18,6 +21,8 @@ export class Audio {
 
   static async open(opts: {
     mic: boolean;
+    /** Chỉ chờ gọi tên: để nguyên tiếng mic, vì khử vọng của macOS làm nhỏ nhạc và video đang phát. */
+    standby?: boolean;
     onChunk: (base64: string) => void;
     onLevel: (level: number) => void;
     onSpeaking: (speaking: boolean) => void;
@@ -25,11 +30,12 @@ export class Audio {
     // Xin mic trước: WebKit cho phát tiếng không cần cú bấm khi trang đang thu âm.
     const stream = opts.mic
       ? await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+          audio: { ...processing(!opts.standby), channelCount: 1 },
         })
       : null;
     const context = new AudioContext();
     const audio = new Audio(context, stream, opts.onSpeaking);
+    audio.conversing = !opts.standby;
     try {
       await context.resume();
       if (stream) await audio.capture(stream, opts.onChunk, opts.onLevel);
@@ -67,6 +73,26 @@ export class Audio {
       node.onaudioprocess = (e) => onBlock(e.inputBuffer.getChannelData(0).slice());
       source.connect(node).connect(silent);
     }
+  }
+
+  /** Bật khử vọng khi trò chuyện, tắt khi chỉ chờ gọi. Máy không đổi được thì giữ nguyên. */
+  converse(on: boolean) {
+    if (this.conversing === on) return;
+    this.conversing = on;
+    void this.stream?.getAudioTracks()[0]?.applyConstraints(processing(on)).catch(() => {});
+  }
+
+  /** Tiếng "ting" ngắn: đã nghe gọi. */
+  chime() {
+    if (this.closed) return;
+    const [now, tone, gain] = [this.context.currentTime, this.context.createOscillator(), this.context.createGain()];
+    tone.frequency.setValueAtTime(660, now);
+    tone.frequency.setValueAtTime(990, now + 0.09);
+    gain.gain.setValueAtTime(0.12, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+    tone.connect(gain).connect(this.context.destination);
+    tone.start(now);
+    tone.stop(now + 0.26);
   }
 
   play(base64: string, rate: number) {

@@ -3,10 +3,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Audio, micError } from "./audio";
 
 type UiEvent =
-  | { type: "connecting" | "listening" | "interrupted" | "turnComplete" }
+  | { type: "connecting" | "listening" | "standby" | "woke" | "interrupted" | "turnComplete" }
   | { type: "ended"; reason: string | null; error: boolean }
   | { type: "audio"; data: string; rate: number }
   | { type: "thinking"; on: boolean }
+  | { type: "overheard"; text: string }
   | { type: "hearing"; text: string }
   | { type: "notice"; text: string; error: boolean }
   | { type: "userText" | "assistantText"; text: string }
@@ -17,7 +18,7 @@ type UiEvent =
 export type Item =
   | { kind: "user" | "assistant"; text: string; open: boolean }
   | { kind: "tool"; id: number; label: string; state: "running" | "ok" | "failed"; message?: string };
-export type Phase = "off" | "connecting" | "listening" | "thinking" | "speaking";
+export type Phase = "off" | "standby" | "connecting" | "listening" | "thinking" | "speaking";
 
 function addText(items: Item[], kind: "user" | "assistant", text: string): Item[] {
   // Gỡ đúng câu đang mở, kể cả khi có dòng công cụ chen giữa.
@@ -29,11 +30,13 @@ const closeTexts = (items: Item[]) => items.map((i) => (i.kind === "tool" || !i.
 
 export function useAssistant(halfDuplex: boolean) {
   const [items, setItems] = useState<Item[]>([]);
-  const [live, setLive] = useState<"off" | "connecting" | "listening">("off");
+  const [live, setLive] = useState<"off" | "standby" | "connecting" | "listening">("off");
   const [speaking, setSpeaking] = useState(false);
   const [level, setLevel] = useState(0);
   const [thinking, setThinking] = useState(false);
   const [hearing, setHearing] = useState("");
+  /** Cụm ngắn nghe được lúc chờ gọi, có thể chính là lời gọi bị nghe sai. */
+  const [overheard, setOverheard] = useState("");
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
   const [confirms, setConfirms] = useState<{ id: number; label: string }[]>([]);
   const audio = useRef<Audio | null>(null);
@@ -52,6 +55,7 @@ export function useAssistant(halfDuplex: boolean) {
     setLevel(0);
     setHearing("");
     setThinking(false);
+    setOverheard("");
     setConfirms([]);
     setItems((all) =>
       closeTexts(all).map((i) => (i.kind === "tool" && i.state === "running" ? { ...i, state: "failed", message: "Đã dừng" } : i)),
@@ -64,16 +68,26 @@ export function useAssistant(halfDuplex: boolean) {
   }, [cleanUp]);
 
   const start = useCallback(
-    async (mic: boolean, firstText?: string) => {
+    async (mic: boolean, firstText?: string, asleep = false) => {
       const me = ++run.current;
       setNotice(null);
-      setLive("connecting");
+      setLive(asleep ? "standby" : "connecting");
       const onEvent = (e: UiEvent) => {
         if (run.current !== me) return;
         switch (e.type) {
           case "connecting":
+            return asleep ? undefined : setLive("connecting");
           case "listening":
-            return setLive(e.type);
+            return setLive("listening");
+          case "standby":
+            audio.current?.converse(false);
+            return setLive("standby");
+          case "woke":
+            setOverheard("");
+            setNotice(null);
+            return audio.current?.chime();
+          case "overheard":
+            return setOverheard(e.text);
           case "audio":
             return audio.current?.play(e.data, e.rate);
           case "interrupted":
@@ -88,6 +102,7 @@ export function useAssistant(halfDuplex: boolean) {
           case "notice":
             return setNotice({ text: e.text, error: e.error });
           case "userText":
+            audio.current?.converse(true); // nói xong mới đổi, kẻo mất tiếng giữa câu
             setNotice(null);
             return setItems((all) => addText(all, "user", e.text));
           case "assistantText":
@@ -118,6 +133,7 @@ export function useAssistant(halfDuplex: boolean) {
       try {
         const opened = await Audio.open({
           mic,
+          standby: asleep,
           onChunk: (data) => run.current === me && void invoke("send_audio", { data }),
           onLevel: setLevel,
           onSpeaking: setSpeaking,
@@ -133,7 +149,7 @@ export function useAssistant(halfDuplex: boolean) {
       try {
         const events = new Channel<UiEvent>();
         events.onmessage = onEvent;
-        await invoke("start_session", { events });
+        await invoke("start_session", { events, asleep });
         if (run.current !== me) return void invoke("stop_session");
         if (firstText) await invoke("send_text", { text: firstText });
       } catch (error) {
@@ -161,5 +177,5 @@ export function useAssistant(halfDuplex: boolean) {
   }, []);
 
   const phase: Phase = live !== "listening" ? live : speaking ? "speaking" : thinking ? "thinking" : live;
-  return { items, phase, level, hearing, notice, confirms, start, stop, sendText, answer };
+  return { items, phase, level, hearing, overheard, notice, confirms, start, stop, sendText, answer };
 }
