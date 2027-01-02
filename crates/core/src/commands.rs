@@ -49,7 +49,7 @@ pub fn is_filler(heard: &str) -> bool {
     matches!(normalize(heard).as_str(), "" | "u" | "a" | "o" | "um" | "uh" | "ok" | "oke" | "vang" | "da" | "roi" | "u roi" | "khong" | "co" | "phai" | "ha" | "nay")
 }
 
-fn trim(full: &str) -> String {
+pub(crate) fn trim(full: &str) -> String {
     let mut s = format!("{full} ");
     let starts = ["lee oi ", "li oi ", "oi ", "nay ", "ban ", "hay ", "em ", "lam on ", "giup toi ", "giup minh ", "giup ", "cho toi ", "cho minh ", "ok "];
     while let Some(rest) = starts.iter().find_map(|p| s.strip_prefix(p)) {
@@ -64,7 +64,7 @@ fn trim(full: &str) -> String {
 }
 
 /// 0..=100, viết bằng số hoặc bằng chữ.
-fn number(text: &str) -> Option<i64> {
+pub(crate) fn number(text: &str) -> Option<i64> {
     let text = text.trim_end_matches(" phan tram").trim();
     if let Ok(n) = text.parse::<i64>() {
         return (0..=100).contains(&n).then_some(n);

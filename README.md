@@ -20,6 +20,7 @@ Speech recognition runs on-device; you choose the model that handles complex req
 | "Âm lượng ba mươi" · "Tắt tiếng" · "Tạm dừng" | Chỉnh âm thanh, video |
 | "Trên YouTube tìm nhạc Trịnh rồi bật bài đầu tiên" | Làm nhiều bước liền nhau |
 | "Trong ghi chú, viết: mai mua sữa" | Bấm và gõ trong app khác |
+| "Bật đèn phòng khách" · "Điều hoà 26 độ" · "Tắt hết đèn" | Điều khiển thiết bị trong nhà, [nếu có Home Assistant](#thiết-bị-trong-nhà) |
 | "Mở trang 2048 rồi tự chơi" | Nhìn màn hình và tự chơi game chậm |
 
 Lệnh ngắn (các dòng 1 đến 3) chạy ngay trên máy, không cần mạng hay API key. Câu phức tạp cần một model AI, [chọn bên dưới](#chọn-model).
@@ -82,6 +83,19 @@ Lee nghe tiếp đến khi yên lặng 20 giây, rồi quay lại chờ. Nói "c
   không lưu, không gửi đi.
 - Tắt nhanh: bấm lại nút đó, hoặc chọn **Bật/tắt chờ gọi "Hi Lee"** ở biểu tượng Lee trên thanh menu.
 
+## Thiết bị trong nhà
+
+Lee điều khiển đèn, quạt, điều hoà, rèm, tivi, khoá, robot hút bụi... qua [Home Assistant](https://www.home-assistant.io),
+phần mềm miễn phí gom thiết bị của nhiều hãng về một chỗ. Bạn cần có Home Assistant đang chạy trước.
+
+1. Trong Home Assistant: bấm tên bạn ở góc dưới trái → **Bảo mật** → **Mã truy cập dài hạn** → **Tạo mã**.
+2. Trong Lee: **Cài đặt → Thiết bị trong nhà**, điền địa chỉ (thường là `http://homeassistant.local:8123`) và mã, bấm **Nối thử** rồi **Lưu**.
+
+- Lệnh như "bật đèn phòng khách" chạy ngay, không cần AI. Đặt tên thiết bị và phòng bằng tiếng Việt thì Lee hiểu tốt nhất.
+- Lee **luôn hỏi trước** khi mở khoá, mở cửa ra vào hay cửa cuốn, bật bếp, bình nóng lạnh, máy sưởi (nhận ra qua tên thiết bị), và chạy kịch bản.
+- Lee không đụng tới báo động, còi và van. Thiết bị bạn ẩn trong Home Assistant cũng không hiện ở đây.
+- Nên tạo riêng cho Lee một tài khoản Home Assistant. Tài khoản không phải quản trị viên vẫn dùng được, nhưng Lee không biết tên phòng.
+
 ## Chọn model
 
 Vào **Cài đặt → Model trả lời**, chọn rồi **Lưu**. Với lựa chọn khác Gemini Live, có nút **Thử kết nối**.
@@ -112,7 +126,8 @@ Lần đầu Lee tải thêm khoảng 186 MB từ Hugging Face; trong lúc chờ
 | Câu phức tạp (dạng chữ) | Gửi tới model bạn chọn |
 | Chữ trong cửa sổ đang thao tác | Gửi tới model khi nó cần đọc màn hình |
 | Ảnh cửa sổ game | Gửi tới model khi Lee tự chơi |
-| API key | Lưu trong Keychain của macOS |
+| Tên và trạng thái thiết bị trong nhà | Từ Home Assistant của bạn. Chỉ gửi tới model khi câu lệnh cần AI |
+| API key, mã Home Assistant | Lưu trong Keychain của macOS |
 
 Lee không có máy chủ riêng. Chọn model trên máy thì các câu phức tạp cũng không rời khỏi máy, trừ khi bạn nhờ Lee mở web.
 
@@ -120,6 +135,7 @@ Lee không có máy chủ riêng. Chọn model trên máy thì các câu phức 
 
 Lee **luôn hỏi và chờ bạn bấm Đồng ý** trước khi:
 
+- mở khoá, mở cửa, bật đồ toả nhiệt trong nhà
 - bấm nút gửi, xoá, mua, thanh toán, chuyển tiền, đăng, xác nhận, gọi, hoặc nút không có tên
 - nhấn Enter ngoài ô tìm kiếm và thanh địa chỉ
 - đóng cửa sổ, thoát ứng dụng, dùng phím tắt lạ
@@ -146,7 +162,6 @@ Khi báo lỗi, đọc lại nhật ký và xoá thông tin riêng trước khi 
 ## Chưa làm được
 
 - Phân biệt chắc chắn lúc bạn nói với Lee và lúc nói chuyện với người khác. Sau khi được gọi, Lee nghe mọi lời cho tới khi yên lặng 20 giây.
-- Điều khiển đèn, quạt và thiết bị trong nhà.
 - Windows và điện thoại.
 
 ## Góp sức

@@ -1,5 +1,5 @@
 //! API key nằm trong kho mật khẩu của hệ điều hành (Keychain); phần còn lại là JSON.
-use oi_core::{mind, wake};
+use oi_core::{home::Home, mind, wake};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -27,6 +27,8 @@ pub struct Settings {
     pub wake: bool,
     /// Cách máy chép lời gọi của riêng người dùng, do họ dạy.
     pub wake_names: Vec<String>,
+    /// Địa chỉ Home Assistant. Trống là chưa nối. Mã truy cập nằm trong Keychain.
+    pub home_url: String,
 }
 
 impl Settings {
@@ -37,10 +39,12 @@ impl Settings {
 }
 
 pub const GEMINI: &str = "gemini";
+/// Tên mục giữ mã truy cập Home Assistant trong Keychain.
+pub const HOME: &str = "home-assistant";
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { model: MODELS[0].into(), vision_model: VISION_MODELS[0].into(), half_duplex: false, local_ears: true, provider: GEMINI.into(), provider_model: String::new(), base_url: String::new(), voice: "hai_dang".into(), wake: false, wake_names: Vec::new() }
+        Self { model: MODELS[0].into(), vision_model: VISION_MODELS[0].into(), half_duplex: false, local_ears: true, provider: GEMINI.into(), provider_model: String::new(), base_url: String::new(), voice: "hai_dang".into(), wake: false, wake_names: Vec::new(), home_url: String::new() }
     }
 }
 
@@ -68,6 +72,9 @@ pub fn save(dir: &Path, settings: &Settings) -> Result<(), String> {
     if settings.voice.len() > 40 || !settings.voice.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return Err("Giọng đọc không đúng".into());
     }
+    if !settings.home_url.trim().is_empty() {
+        Home::new(&settings.home_url, "kiểm tra địa chỉ")?;
+    }
     if settings.wake_names.len() > 12 || settings.wake_names.iter().any(|n| wake::lesson(n).as_ref() != Some(n)) {
         return Err("Lời gọi đã dạy không đúng dạng".into());
     }
@@ -77,7 +84,7 @@ pub fn save(dir: &Path, settings: &Settings) -> Result<(), String> {
 }
 
 fn entry(provider: &str) -> Result<keyring::Entry, String> {
-    if provider != GEMINI && !mind::needs_key(provider) {
+    if provider != GEMINI && provider != HOME && !mind::needs_key(provider) {
         return Err("Nhà cung cấp này không dùng API key".into());
     }
     keyring::Entry::new("vn.oi.assistant", &format!("{provider}-api-key")).map_err(|e| e.to_string())

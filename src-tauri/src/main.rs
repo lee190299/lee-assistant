@@ -3,7 +3,7 @@ mod settings;
 mod shell;
 
 use base64::Engine;
-use oi_core::{ears::Ears, local, mind::{self, EngineMind, Mind, MindBrain}, voice::{self, LeeVoice, Vieneu, Voice, VoiceInfo, VoiceState}, platform::{self, Platform}, screen::{Desktop, Screen}, session::{self, Confirmations, Input, SessionConfig, UiEvent, Wake}, sight::{self, GeminiBrain}, tools::Toolbox};
+use oi_core::{ears::Ears, home::Home, local, mind::{self, EngineMind, Mind, MindBrain}, voice::{self, LeeVoice, Vieneu, Voice, VoiceInfo, VoiceState}, platform::{self, Platform}, screen::{Desktop, Screen}, session::{self, Confirmations, Input, SessionConfig, UiEvent, Wake}, sight::{self, GeminiBrain}, tools::Toolbox};
 use settings::Settings;
 use std::{path::PathBuf, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex}, time::Duration};
 use tauri::{ipc::Channel, path::BaseDirectory, menu::{Menu, MenuItem}, tray::TrayIconBuilder, AppHandle, Emitter, Manager, State, WindowEvent};
@@ -75,6 +75,8 @@ struct Info {
     models: &'static [&'static str],
     vision_models: &'static [&'static str],
     has_key: bool,
+    /// Đã lưu mã truy cập Home Assistant.
+    has_home: bool,
     key_error: Option<String>,
     hotkey_ok: bool,
     platform: &'static str,
@@ -97,7 +99,10 @@ fn get_info(app: AppHandle, state: State<AppState>) -> Result<Info, String> {
     let provider = settings.provider.as_str();
     let key = if provider == settings::GEMINI || mind::needs_key(provider) { settings::api_key(provider) } else { Ok(None) };
     let tools = state.tools();
+    // Chỉ hỏi Keychain khi có dùng tới, kẻo macOS hiện thêm hộp xin phép.
+    let has_home = !settings.home_url.is_empty() && matches!(settings::api_key(settings::HOME), Ok(Some(_)));
     Ok(Info {
+        has_home,
         settings,
         models: settings::MODELS,
         vision_models: settings::VISION_MODELS,
@@ -209,6 +214,27 @@ fn open_mind(s: &Settings, typed_key: Option<String>) -> Result<Arc<EngineMind>,
 #[tauri::command]
 async fn list_providers(live: bool) -> Vec<mind::Provider> {
     mind::providers(live).await
+}
+
+fn open_home(url: &str, typed: &str) -> Result<Option<Arc<Home>>, String> {
+    if url.trim().is_empty() {
+        return Ok(None);
+    }
+    let token = if typed.trim().is_empty() { settings::api_key(settings::HOME)?.unwrap_or_default() } else { typed.into() };
+    Home::new(url, &token).map(|h| Some(Arc::new(h)))
+}
+
+/// Nối thử Home Assistant với những gì đang hiện trên màn hình.
+#[tauri::command]
+async fn test_home(url: String, token: String) -> Result<String, String> {
+    let home = open_home(&url, &token)?.ok_or("Chưa nhập địa chỉ")?;
+    let found = home.refresh().await?;
+    let rooms: std::collections::HashSet<&str> = found.iter().map(|d| d.area.as_str()).filter(|a| !a.is_empty()).collect();
+    let names: Vec<&str> = found.iter().take(4).map(|d| d.name.as_str()).collect();
+    Ok(match found.len() {
+        0 => "Nối được, nhưng chưa thấy thiết bị nào điều khiển được.".into(),
+        n => format!("Nối được. Thấy {n} thiết bị trong {} phòng: {}…", rooms.len(), names.join(", ")),
+    })
 }
 
 #[derive(serde::Serialize)]
@@ -338,7 +364,8 @@ fn start_session(app: AppHandle, state: State<AppState>, events: Channel<UiEvent
         }
         let _ = events.send(event);
     });
-    let tools = state.tools().with_brain(brain);
+    // Thiếu mã truy cập thì Lee vẫn chạy, chỉ không có phần thiết bị.
+    let tools = state.tools().with_brain(brain).with_home(open_home(&saved.home_url, "").unwrap_or_default());
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();
         if local_ears {
@@ -460,7 +487,7 @@ fn main() {
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
-            get_info, reveal_app, request_access, reset_access, restart, copy_text, save_settings, save_api_key, list_providers, test_provider, list_voices, try_voice, start_session, wake_up, set_wake, learn_wake, stop_session, send_audio, send_text, answer_confirm
+            get_info, reveal_app, request_access, reset_access, restart, copy_text, save_settings, save_api_key, list_providers, test_provider, list_voices, try_voice, test_home, start_session, wake_up, set_wake, learn_wake, stop_session, send_audio, send_text, answer_confirm
         ])
         .setup(|app| {
             app.manage(AppState::new(app.handle().clone()));

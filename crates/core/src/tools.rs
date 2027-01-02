@@ -3,6 +3,7 @@
 //! người dùng duyệt đúng việc sẽ xảy ra chứ không phải lời AI kể lại.
 use crate::apps::{find_app, normalize, App, Match};
 use crate::consent;
+use crate::home::{self, Home, Order};
 use crate::platform::{Capability, Platform, Res};
 use crate::sight::{self, Brain};
 use crate::screen::{Screen, TargetVerification, UiNode, UiSnapshot, WindowInfo};
@@ -33,6 +34,8 @@ pub enum Action {
     BySight { app: WindowInfo, goal: String, limit: Duration },
     WaitFor { text: String, gone: bool, limit: Duration },
     SwitchTab { app: WindowInfo, name: String },
+    HomeList,
+    Home(Order),
 }
 
 /// Việc đã hiểu rõ, kèm quyết định có phải hỏi người dùng hay không.
@@ -79,6 +82,8 @@ impl Action {
                 "Tự điều khiển {} tối đa {} phút để: {}", app_name(app), limit.as_secs() / 60, short(goal, 200)
             ),
             Action::WaitFor { text, gone, .. } => format!("Chờ “{}” {}", short(text, 40), if *gone { "biến mất" } else { "xuất hiện" }),
+            Action::HomeList => "Xem thiết bị trong nhà".into(),
+            Action::Home(order) => order.label(),
             Action::SwitchTab { name, .. } => format!("Chuyển sang tab “{}”", short(name, 40)),
         }
     }
@@ -93,16 +98,26 @@ pub struct Toolbox {
     brain: Option<Arc<dyn Brain>>,
     /// Vòng nhìn và làm đang giữ chuột phím.
     busy: Arc<AtomicBool>,
+    home: Option<Arc<Home>>,
 }
 
 impl Toolbox {
     pub fn new(platform: Arc<dyn Platform>, screen: Arc<dyn Screen>) -> Self {
-        Self { platform, screen, seen: Arc::default(), brain: None, busy: Arc::default() }
+        Self { platform, screen, seen: Arc::default(), brain: None, busy: Arc::default(), home: None }
     }
 
     pub fn with_brain(mut self, brain: Arc<dyn Brain>) -> Self {
         self.brain = Some(brain);
         self
+    }
+
+    pub fn with_home(mut self, home: Option<Arc<Home>>) -> Self {
+        self.home = home;
+        self
+    }
+
+    pub fn home(&self) -> Option<&Arc<Home>> {
+        self.home.as_ref()
     }
 
     pub fn platform_name(&self) -> &'static str {
@@ -187,6 +202,14 @@ impl Toolbox {
         }
         if !list.is_empty() {
             list.push(tool("get_status", "Xem ứng dụng đang chạy và âm lượng hiện tại", json!({}), &[]));
+        }
+        if self.home.is_some() {
+            list.push(tool("home_list", "Xem các thiết bị thông minh trong nhà, theo phòng, kèm trạng thái", json!({}), &[]));
+            list.push(tool("home_control", "Điều khiển thiết bị trong nhà: đèn, quạt, điều hoà, rèm, khoá, tivi, robot hút bụi, ngữ cảnh", json!({
+                "device": text("Tên như người dùng gọi (đèn phòng khách, hết đèn) hoặc mã trong home_list (light.den_ban)"),
+                "action": {"type": "STRING", "enum": home::ACTIONS},
+                "value": {"type": "INTEGER", "description": "Cho brightness, speed, position: 0 đến 100. Cho temperature: độ C"}
+            }), &["device", "action"]));
         }
         list
     }
@@ -352,6 +375,14 @@ impl Toolbox {
                 let limit = Duration::from_secs_f64(args["seconds"].as_f64().unwrap_or(10.0).clamp(1.0, 20.0));
                 quiet(Action::WaitFor { text, gone: args["gone"] == true, limit })
             }
+            "home_list" if self.home.is_some() => quiet(Action::HomeList),
+            "home_control" => {
+                let home = self.home.as_ref().ok_or("Chưa kết nối Home Assistant trong Cài đặt")?;
+                let value = args["value"].as_f64().map(|v| v.round() as i64);
+                let order = home.order(args["device"].as_str().unwrap_or_default(), args["action"].as_str().unwrap_or_default(), value).await?;
+                let ask = order.ask();
+                Ok(Plan { action: Action::Home(order), ask })
+            }
             "switch_tab" => {
                 let app = self.front().await?;
                 let name = args["name"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or("Thiếu tên tab")?.to_string();
@@ -512,6 +543,8 @@ impl Toolbox {
                 *self.seen.lock().unwrap() = None;
                 Ok(if *top { "Đã lên đầu trang" } else { "Đã xuống cuối trang" }.into())
             }
+            Action::HomeList => self.home.as_ref().ok_or("Chưa kết nối Home Assistant")?.describe().await,
+            Action::Home(order) => self.home.as_ref().ok_or("Chưa kết nối Home Assistant")?.run(order).await,
             Action::BySight { .. } => self.by_sight(action, &|_| {}).await,
             Action::WaitFor { text, gone, limit } => {
                 let until = Instant::now() + *limit;

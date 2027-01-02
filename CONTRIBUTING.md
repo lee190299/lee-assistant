@@ -36,6 +36,9 @@ npm run models && cargo run --release -p oi-core --example try_ears -- src-tauri
 cargo run -p oi-core --example try_mind
 cargo run -p oi-core --example try_mind -- codex "" "" "xin chào"
 
+# Thiết bị trong nhà: liệt kê, hoặc làm thật một câu
+HA_TOKEN=... cargo run -p oi-core --example try_home -- http://homeassistant.local:8123 "bật đèn phòng khách"
+
 # Đo tốc độ giọng đọc
 cargo run --release -p oi-core --example try_voice
 ```
@@ -46,6 +49,7 @@ cargo run --release -p oi-core --example try_voice
 |---|---|
 | `crates/core/src/session.rs` | Phiên Gemini Live, nối lại, xác nhận |
 | `crates/core/src/ears.rs` | Nghe tiếng Việt trên máy |
+| `crates/core/src/home.rs` | Thiết bị trong nhà, qua Home Assistant |
 | `crates/core/src/wake.rs` | Nhận ra lời gọi "Hi Lee" |
 | `crates/core/src/commands.rs` | Hiểu lệnh ngắn, không cần AI |
 | `crates/core/src/local.rs` | Chọn làm ngay hay gửi Gemini |

@@ -358,14 +358,15 @@ async fn a_long_scroll_stops_midway() {
 }
 
 // ---- Nghe trên máy ----
-use oi_core::session::Wake;
+use oi_core::{home::Home, session::Wake};
 use oi_core::{ears::{Ear, Heard}, local, mind::Mind};
 type Voice = mpsc::UnboundedSender<Heard>;
 
 /// Như `rig`, nhưng câu nói tới từ một "tai" giả. `key` rỗng là chưa có API key.
 async fn local_rig(key: &str, idle_ms: u64) -> (Rig, Voice) { local_rig_with(key, idle_ms, None).await }
 async fn local_rig_with(key: &str, idle_ms: u64, mind: Option<Arc<dyn Mind>>) -> (Rig, Voice) { wake_rig(key, idle_ms, mind, None).await }
-async fn wake_rig(key: &str, idle_ms: u64, mind: Option<Arc<dyn Mind>>, wake: Option<Wake>) -> (Rig, Voice) {
+async fn wake_rig(key: &str, idle_ms: u64, mind: Option<Arc<dyn Mind>>, wake: Option<Wake>) -> (Rig, Voice) { home_rig(key, idle_ms, mind, wake, None).await }
+async fn home_rig(key: &str, idle_ms: u64, mind: Option<Arc<dyn Mind>>, wake: Option<Wake>, home: Option<Arc<Home>>) -> (Rig, Voice) {
     let mut r = rig(5000, 1000).await;
     r.stop.cancel(); // bỏ phiên đám mây mà `rig` mở sẵn
     r.until(|e| matches!(e, UiEvent::Ended { .. })).await;
@@ -380,7 +381,7 @@ async fn wake_rig(key: &str, idle_ms: u64, mind: Option<Arc<dyn Mind>>, wake: Op
         endpoint: format!("ws://{}/live", r.listener.local_addr().unwrap()), api_key: key.into(), model: "test".into(), now: || "nay".into(), wake,
         idle_after: Duration::from_millis(idle_ms), confirm_within: Duration::from_millis(1000), heard_locally: true, mind, voice: Arc::new(Beeper),
     };
-    let tools = Toolbox::new(r.mac.clone(), r.screen.clone()).with_brain(Arc::new(Player));
+    let tools = Toolbox::new(r.mac.clone(), r.screen.clone()).with_brain(Arc::new(Player)).with_home(home);
     tokio::spawn(local::run(cfg, tools, Arc::new(move |e| { let _ = etx.send(e); }), irx, r.confirms.clone(), r.stop.clone(),
         Ear { audio, heard }, vec![app("Zalo"), app("Notes")]));
     r.until(|e| matches!(e, UiEvent::Listening | UiEvent::Standby)).await;
@@ -632,4 +633,53 @@ async fn a_mistaken_call_is_taken_back() {
     r.until(|e| *e == UiEvent::Woke).await;
     voice.send(Heard::Final("Hai ly nước cam nhé.".into())).unwrap();
     r.until(|e| *e == UiEvent::Standby).await;
+}
+
+// ---- Thiết bị trong nhà ----
+/// Một Home Assistant tí hon: nhớ các lệnh đã nhận.
+async fn tiny_house() -> (Arc<Home>, Arc<Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let home = Arc::new(Home::new(&format!("http://{}", server.local_addr().unwrap()), "ma").unwrap());
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let orders = log.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut s, _) = server.accept().await.unwrap();
+            let (mut got, mut buf) = (String::new(), vec![0; 65536]);
+            loop {
+                let n = s.read(&mut buf).await.unwrap();
+                got.push_str(&String::from_utf8_lossy(&buf[..n]));
+                let Some((head, body)) = got.split_once("\r\n\r\n") else { continue };
+                let want = head.to_lowercase().split("content-length: ").nth(1).and_then(|l| l.lines().next()?.trim().parse().ok()).unwrap_or(0);
+                if body.len() >= want { break; }
+            }
+            assert!(got.to_lowercase().contains("authorization: bearer ma"));
+            let path = got.split(' ').nth(1).unwrap().to_string();
+            let body = match path.as_str() {
+                "/api/states" => json!([{"entity_id": "light.ban", "state": "on", "attributes": {"friendly_name": "Đèn bàn"}},
+                    {"entity_id": "lock.chinh", "state": "locked", "attributes": {"friendly_name": "Cửa chính"}}]),
+                "/api/template" => json!({"light.ban": "Phòng khách", "lock.chinh": ""}),
+                _ => { orders.lock().unwrap().push(format!("{path} {}", got.split("\r\n\r\n").nth(1).unwrap())); json!([]) }
+            }.to_string();
+            s.write_all(format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        }
+    });
+    home.refresh().await.unwrap();
+    (home, log)
+}
+
+#[tokio::test]
+async fn runs_the_house_without_a_model_but_never_unlocks_alone() {
+    let (home, log) = tiny_house().await;
+    let (mut r, voice) = home_rig("", 5000, None, nap(60_000), Some(home)).await;
+    voice.send(Heard::Final("Hai ly, tắt đèn phòng khách.".into())).unwrap(); // gọi và ra lệnh một hơi
+    assert!(matches!(r.until(done).await, UiEvent::ToolFinished { ok: true, .. }));
+    assert_eq!(log.lock().unwrap().as_slice(), [r#"/api/services/light/turn_off {"entity_id":["light.ban"]}"#]);
+    voice.send(Heard::Final("Mở khoá cửa chính".into())).unwrap();
+    let UiEvent::Confirm { id, label } = r.until(|e| matches!(e, UiEvent::Confirm { .. })).await else { unreachable!() };
+    assert_eq!((label.as_str(), log.lock().unwrap().len()), ("Mở khoá Cửa chính", 1));
+    r.confirms.answer(id, false);
+    assert!(matches!(r.until(done).await, UiEvent::ToolFinished { ok: false, .. }));
+    assert_eq!(log.lock().unwrap().len(), 1);
 }

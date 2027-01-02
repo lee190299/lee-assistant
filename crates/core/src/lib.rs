@@ -4,6 +4,7 @@ pub mod agent;
 pub mod commands;
 pub mod consent;
 pub mod ears;
+pub mod home;
 pub mod local;
 pub mod mind;
 pub mod voice;

@@ -3,7 +3,8 @@ import { useCallback, useEffect, useState } from "react";
 import { Audio } from "./audio";
 
 export type Info = {
-  settings: { model: string; visionModel: string; halfDuplex: boolean; localEars: boolean; provider: string; providerModel: string; baseUrl: string; voice: string; wake: boolean; wakeNames: string[] };
+  hasHome: boolean;
+  settings: { model: string; visionModel: string; halfDuplex: boolean; localEars: boolean; provider: string; providerModel: string; baseUrl: string; voice: string; wake: boolean; wakeNames: string[]; homeUrl: string };
   models: string[];
   visionModels: string[];
   hasKey: boolean;
@@ -40,6 +41,8 @@ export function Settings({ info, onClose, onSaved }: { info: Info; onClose: () =
   const [providers, setProviders] = useState<Provider[]>([]);
   const [voices, setVoices] = useState<VoiceList | null>(null);
   const [heard, setHeard] = useState<{ text: string; state: "busy" | "ok" | "failed" } | null>(null);
+  const [homeToken, setHomeToken] = useState("");
+  const [homeTest, setHomeTest] = useState<{ text: string; state: "busy" | "ok" | "failed" } | null>(null);
   const [checked, setChecked] = useState(false);
   const [test, setTest] = useState<{ text: string; state: "busy" | "ok" | "failed" } | null>(null);
 
@@ -85,6 +88,7 @@ export function Settings({ info, onClose, onSaved }: { info: Info; onClose: () =
     try {
       await work();
       setKey("");
+      setHomeToken("");
       const next = await onSaved();
       setError(next.keyError);
       if (close && ready(next)) onClose();
@@ -95,8 +99,17 @@ export function Settings({ info, onClose, onSaved }: { info: Info; onClose: () =
   const save = () =>
     attempt(async () => {
       if (key.trim()) await invoke("save_api_key", { provider: settings.provider, key });
+      if (homeToken.trim()) await invoke("save_api_key", { provider: "home-assistant", key: homeToken });
       await invoke("save_settings", { settings });
     }, true);
+  const tryHome = async () => {
+    setHomeTest({ text: "Đang nối…", state: "busy" });
+    try {
+      setHomeTest({ text: await invoke<string>("test_home", { url: settings.homeUrl, token: homeToken }), state: "ok" });
+    } catch (e) {
+      setHomeTest({ text: String(e), state: "failed" });
+    }
+  };
   const tryIt = async () => {
     setTest({ text: "Đang hỏi thử…", state: "busy" });
     try {
@@ -219,6 +232,27 @@ export function Settings({ info, onClose, onSaved }: { info: Info; onClose: () =
           <input type="checkbox" checked={settings.halfDuplex} onChange={(e) => change({ halfDuplex: e.target.checked })} />
           <span>Tắt mic khi Lee đang nói<small>Bật nếu dùng loa ngoài và Lee tự nghe thấy chính nó. Khi bật, bạn không chen ngang bằng giọng được.</small></span>
         </label>
+        <fieldset>
+          <legend>Thiết bị trong nhà (không bắt buộc)</legend>
+          <label>
+            Địa chỉ Home Assistant
+            <input value={settings.homeUrl} onChange={(e) => { setHomeTest(null); change({ homeUrl: e.target.value }); }} placeholder="http://homeassistant.local:8123" spellCheck={false} />
+          </label>
+          {settings.homeUrl.trim() && (
+            <>
+              <label>
+                Mã truy cập
+                <input type="password" autoComplete="off" value={homeToken} onChange={(e) => { setHomeTest(null); setHomeToken(e.target.value); }}
+                  placeholder={info.hasHome ? "Đã lưu. Nhập để thay mã khác" : "Dán mã vào đây"} />
+                <small>Trong Home Assistant: bấm tên bạn ở góc dưới trái → Bảo mật → Mã truy cập dài hạn → Tạo mã. Mã được lưu trong kho mật khẩu của máy.</small>
+              </label>
+              <div className="test">
+                <button type="button" disabled={homeTest?.state === "busy"} onClick={() => void tryHome()}>Nối thử</button>
+                {homeTest && <span className={homeTest.state} role="status">{homeTest.text}</span>}
+              </div>
+            </>
+          )}
+        </fieldset>
         {error && <p className="notice error" role="alert">{error}</p>}
         <button className="primary" disabled={gemini && !savedHere && !key.trim() && !settings.localEars}>Lưu</button>
       </form>

@@ -3,6 +3,7 @@ use crate::{
     agent,
     commands::{self, Quick, HOT_PHRASES},
     ears::{Ear, Ears, Heard},
+    home,
     session::{self, execute, next_id, Confirmations, Input, SessionConfig, Ui, UiEvent},
     tools::Toolbox,
     wake::{self, Call},
@@ -91,7 +92,13 @@ pub async fn run_with_ears(
     confirms: Arc<Confirmations>, stop: CancellationToken, ears: Ears,
 ) {
     let apps = tools.installed_apps().await;
-    let ear = ears.listen(names(&apps));
+    let mut words = names(&apps);
+    if let Some(home) = tools.home() {
+        // Nhà không trả lời thì vẫn nghe bình thường, chỉ thiếu lệnh về thiết bị.
+        let _ = tokio::time::timeout(Duration::from_secs(3), home.refresh()).await;
+        words.extend(home.devices().into_iter().flat_map(|d| [d.name, d.area]).filter(|n| !n.is_empty() && n.chars().count() <= 24).take(120));
+    }
+    let ear = ears.listen(words);
     run(cfg, tools, ui, input, confirms, stop, ear, apps).await;
 }
 
@@ -168,8 +175,8 @@ pub async fn run(
                         if !stopped { me.cancel(); }
                         stopped = true;
                     } else if early.is_none() && waiting.as_ref().is_none_or(|(old, _)| normalize(old) != normalize(&text)) {
-                        waiting = commands::quick(&text, &me.apps)
-                            .filter(|q| q.tool != "quit_app") // phải hỏi, nên chờ nghe trọn câu
+                        waiting = me.understand(&text)
+                            .filter(|q| q.tool != "quit_app" && q.args["action"] != "unlock") // phải hỏi, nên chờ nghe trọn câu
                             .map(|_| (text, Instant::now() + SETTLED));
                     }
                 }
@@ -248,9 +255,14 @@ pub async fn run(
 }
 
 impl Local {
+    /// Lệnh ngắn hiểu được ngay trên máy: thiết bị trong nhà trước, rồi tới máy tính.
+    fn understand(&self, text: &str) -> Option<Quick> {
+        self.tools.home().and_then(|h| home::quick(text, &h.devices())).or_else(|| commands::quick(text, &self.apps))
+    }
+
     fn called(&self, text: &str) -> Option<Call> {
         let wake = self.cfg.wake.as_ref()?;
-        wake::called(text, &wake.learned, |rest| commands::quick(rest, &self.apps).is_some())
+        wake::called(text, &wake.learned, |rest| self.understand(rest).is_some())
     }
 
     fn sleep(&mut self) {
@@ -264,6 +276,9 @@ impl Local {
         self.asleep = false;
         if called { (self.ui)(UiEvent::Woke); }
         (self.ui)(UiEvent::Listening);
+        if let Some(home) = self.tools.home().cloned() {
+            self.jobs.spawn(async move { let _ = home.refresh().await; }); // có thể vừa thêm thiết bị
+        }
         if let Some(mind) = self.cfg.mind.clone().filter(|_| !self.warmed) {
             self.warmed = true;
             let system = agent::system(&self.cfg, &self.tools);
@@ -278,7 +293,7 @@ impl Local {
 
     /// Lệnh ngắn làm được ngay trong hoàn cảnh hiện tại.
     async fn quick(&self, text: &str) -> Option<Quick> {
-        let q = commands::quick(text, &self.apps)?;
+        let q = self.understand(text)?;
         (!q.in_page || self.tools.in_web_page().await).then_some(q)
     }
 
@@ -286,7 +301,7 @@ impl Local {
         if commands::is_stop(text) {
             return self.cancel();
         }
-        if let Some(q) = commands::quick(text, &self.apps) {
+        if let Some(q) = self.understand(text) {
             if early.as_ref().is_some_and(|e| e.job == q) {
                 return;
             }

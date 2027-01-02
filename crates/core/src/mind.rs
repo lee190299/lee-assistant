@@ -98,7 +98,7 @@ pub async fn providers(live: bool) -> Vec<Provider> {
     futures_util::future::join_all(ask).await
 }
 
-fn on_this_machine(url: &url::Url) -> bool {
+pub(crate) fn on_this_machine(url: &url::Url) -> bool {
     match url.host() {
         Some(url::Host::Domain(d)) => d == "localhost" || d.ends_with(".local"),
         Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_private(),

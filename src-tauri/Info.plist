@@ -6,5 +6,7 @@
   <string>Lee cần micro để nghe lệnh khi bạn bật nghe.</string>
   <key>NSAppleEventsUsageDescription</key>
   <string>Lee cần quyền này để thoát ứng dụng khi bạn đồng ý.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Lee cần quyền này để điều khiển thiết bị trong nhà qua Home Assistant, hoặc dùng model chạy trên máy khác trong mạng.</string>
 </dict>
 </plist>
