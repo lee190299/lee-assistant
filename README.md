@@ -1,4 +1,4 @@
-# Lee: trợ lý giọng nói tiếng Việt cho máy Mac
+# Lee: trợ lý giọng nói tiếng Việt cho máy tính
 
 Nói một câu tiếng Việt, Lee mở app, bấm, gõ, cuộn trang giúp bạn rồi trả lời bằng giọng nói.
 
@@ -31,11 +31,13 @@ Lệnh ngắn (các dòng 1 đến 3) chạy ngay trên máy, không cần mạn
 - Micro. Mac mini không có sẵn micro: dùng tai nghe, webcam hoặc micro ngoài.
 - Khoảng 5 GB trống để build lần đầu.
 
-Mã cho Windows đã có một phần nhưng **chưa chạy thử trên máy Windows**.
+**Windows 10/11 (64-bit)** ở mức thử nghiệm: mở app, đọc và gõ trong cửa sổ được kiểm tra tự động mỗi lần đổi mã, nhưng micro và giọng nói chưa ai thử trên máy thật. Rất cần người dùng thử.
 
 ## Cài đặt
 
-Hiện chưa có bản tải sẵn, nên bạn tự build. Mở **Terminal** và làm từng bước:
+Nếu trang [Releases](https://github.com/lee190299/oi-assistant/releases) có bản tải sẵn thì dùng bản đó, kèm hướng dẫn ngay ở đó, rồi sang bước 3.
+
+Không thì tự build. Mở **Terminal** và làm từng bước (Windows: cài Rust và Node.js, rồi thay `npm run mac` bằng `npx tauri build --bundles nsis`):
 
 **1. Cài công cụ** (bỏ qua thứ đã có)
 
@@ -162,7 +164,7 @@ Khi báo lỗi, đọc lại nhật ký và xoá thông tin riêng trước khi 
 ## Chưa làm được
 
 - Phân biệt chắc chắn lúc bạn nói với Lee và lúc nói chuyện với người khác. Sau khi được gọi, Lee nghe mọi lời cho tới khi yên lặng 20 giây.
-- Windows và điện thoại.
+- Ra lệnh từ điện thoại.
 
 ## Góp sức
 
