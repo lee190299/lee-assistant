@@ -22,7 +22,14 @@ jobs:
       - run: rustup update stable && rustup default stable
       - run: npm ci
       - run: npm test
-      - run: npx tauri build --bundles app
+      - run: npx tauri build --bundles app,dmg
+      - name: Kiểm tra chữ ký và tệp đi kèm
+        run: |
+          ls -la target/release/bundle/dmg/*.dmg
+          app=target/release/bundle/macos/Lee.app
+          codesign --verify --deep --strict --verbose=2 "$app"
+          test -s "$app/Contents/Resources/models/vi.tzf.gz"
+          test -s "$app/Contents/Resources/licenses/Lee.txt"
   windows:
     runs-on: windows-latest
     timeout-minutes: 60
@@ -35,7 +42,17 @@ jobs:
       - run: rustup update stable && rustup default stable
       - run: npm ci
       - run: npm test
-      - run: npx tauri build --no-bundle
+      - run: npx tauri build --bundles nsis
+      - name: Cài thử rồi mở lên
+        shell: bash
+        run: |
+          ls -la target/release/bundle/nsis
+          MSYS_NO_PATHCONV=1 ./target/release/bundle/nsis/*.exe /S
+          sleep 5
+          home="$LOCALAPPDATA/Lee"; ls "$home" "$home/models"
+          "$home/oi.exe" & sleep 15
+          tasklist | grep -i "oi.exe"
+          taskkill //IM oi.exe //F
       - name: Dùng thử Notepad thật
         shell: bash
         run: |
