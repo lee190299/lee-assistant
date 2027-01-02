@@ -10,4 +10,4 @@ Bản thử nghiệm. Lee điều khiển máy thật của bạn và có thể 
 
 Chạy tệp `.exe`. Bộ cài chưa có chữ ký nên SmartScreen sẽ cảnh báo: bấm **Thông tin thêm → Vẫn chạy**. Phần mở app, đọc và gõ chữ đã được kiểm tra tự động trên Windows; phần micro và giọng nói chưa có ai thử trên máy thật.
 
-Xem hướng dẫn đầy đủ trong [README](https://github.com/lee190299/oi-assistant#readme).
+Xem hướng dẫn đầy đủ trong [README](https://github.com/lee190299/lee-assistant#readme).

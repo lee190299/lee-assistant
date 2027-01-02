@@ -35,7 +35,7 @@ Lệnh ngắn (các dòng 1 đến 3) chạy ngay trên máy, không cần mạn
 
 ## Cài đặt
 
-Nếu trang [Releases](https://github.com/lee190299/oi-assistant/releases) có bản tải sẵn thì dùng bản đó, kèm hướng dẫn ngay ở đó, rồi sang bước 3.
+Nếu trang [Releases](https://github.com/lee190299/lee-assistant/releases) có bản tải sẵn thì dùng bản đó, kèm hướng dẫn ngay ở đó, rồi sang bước 3.
 
 Không thì tự build. Mở **Terminal** và làm từng bước (Windows: cài Rust và Node.js, rồi thay `npm run mac` bằng `npx tauri build --bundles nsis`):
 
@@ -51,8 +51,8 @@ Cài thêm **Node.js 22** trở lên từ [nodejs.org](https://nodejs.org), rồ
 **2. Tải và build Lee**
 
 ```bash
-git clone https://github.com/lee190299/oi-assistant.git
-cd oi-assistant
+git clone https://github.com/lee190299/lee-assistant.git
+cd lee-assistant
 npm install
 npm run mac
 ```
@@ -157,7 +157,7 @@ Lee không thao tác trong ô mật khẩu và app quản lý mật khẩu. Các
 | Lee tự nghe thấy chính nó | Dùng tai nghe, hoặc bật **Tắt mic khi Lee đang nói** |
 | CLI báo chưa dùng được | Chạy lệnh hiện trong Cài đặt, rồi bấm **Kiểm tra lại** |
 | Trả lời chậm | Chọn model nhỏ hơn, hoặc dùng Gemini Live |
-| Không hiểu tên app | Thử tên tiếng Anh, rồi [báo cho chúng tôi](https://github.com/lee190299/oi-assistant/issues) |
+| Không hiểu tên app | Thử tên tiếng Anh, rồi [báo cho chúng tôi](https://github.com/lee190299/lee-assistant/issues) |
 
 Khi báo lỗi, đọc lại nhật ký và xoá thông tin riêng trước khi dán, vì nhật ký có lời bạn nói. Không dán API key.
 
