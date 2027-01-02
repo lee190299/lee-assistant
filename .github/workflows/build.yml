@@ -36,3 +36,23 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npx tauri build --no-bundle
+      - name: Dùng thử Notepad thật
+        shell: bash
+        run: |
+          export PYTHONUTF8=1
+          cat > lines.txt <<'EOF'
+          get_status
+          set_volume {"level": 30}
+          open_app {"name": "Notepad"}
+          sleep 6
+          read_screen
+          type_text {"text": "Xin chào, mai mua sữa nhé"}
+          sleep 1
+          read_screen
+          scroll {"direction": "down", "amount": "little"}
+          quit_app {"name": "Notepad"}
+          y
+          get_status
+          EOF
+          cargo run -q -p oi-core --example try_tools < lines.txt | tee out.txt
+          grep -q "mai mua sữa" <(sed -n '/^\[Nhập/,$p;/OK/,$p' out.txt | grep -v '^> ')

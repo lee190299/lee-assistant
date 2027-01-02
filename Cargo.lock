@@ -3656,6 +3656,7 @@ dependencies = [
  "unicode-normalization",
  "url",
  "vieneu-tts",
+ "windows 0.58.0",
 ]
 
 [[package]]

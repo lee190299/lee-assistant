@@ -30,7 +30,7 @@ impl Platform for Generic {
         if cfg!(windows) { "Windows" } else { "Linux" }
     }
     fn supports(&self, capability: Capability) -> bool {
-        capability != Capability::Volume
+        cfg!(windows) || capability != Capability::Volume
     }
 
     async fn installed_apps(&self) -> Res<Vec<App>> {
@@ -83,12 +83,76 @@ impl Platform for Generic {
     }
 
     async fn volume(&self) -> Res<Volume> {
+        blocking(|| speaker::with(|s| s.get())).await
+    }
+    async fn set_volume(&self, level: u8) -> Res<()> {
+        blocking(move || speaker::with(|s| s.set(level))).await
+    }
+    async fn set_muted(&self, muted: bool) -> Res<()> {
+        blocking(move || speaker::with(|s| s.mute(muted))).await
+    }
+}
+
+/// Loa mặc định của Windows.
+#[cfg(windows)]
+mod speaker {
+    use super::{Res, Volume};
+    use windows::Win32::{
+        Media::Audio::{eConsole, eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator, MMDeviceEnumerator},
+        System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED},
+    };
+
+    pub struct Speaker(IAudioEndpointVolume);
+
+    fn told(e: windows::core::Error) -> String {
+        format!("Không chỉnh được loa: {}", e.message())
+    }
+
+    pub fn with<T>(work: impl FnOnce(&Speaker) -> Res<T>) -> Res<T> {
+        struct Com(bool);
+        impl Drop for Com {
+            fn drop(&mut self) {
+                if self.0 { unsafe { CoUninitialize() } }
+            }
+        }
+        // Luồng đã khởi tạo COM kiểu khác thì vẫn dùng được, chỉ không được đóng hộ nó.
+        let _com = Com(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok());
+        let speaker = unsafe {
+            let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(told)?;
+            let device = all.GetDefaultAudioEndpoint(eRender, eConsole).map_err(|_| "Máy không có loa nào đang dùng được".to_string())?;
+            Speaker(device.Activate(CLSCTX_ALL, None).map_err(told)?)
+        };
+        work(&speaker)
+        // `speaker` được thả trước `_com`.
+    }
+
+    impl Speaker {
+        pub fn get(&self) -> Res<Volume> {
+            unsafe {
+                let level = self.0.GetMasterVolumeLevelScalar().map_err(told)?;
+                let muted = self.0.GetMute().map_err(told)?.as_bool();
+                Ok(Volume { level: (level * 100.0).round() as u8, muted })
+            }
+        }
+        pub fn set(&self, level: u8) -> Res<()> {
+            unsafe { self.0.SetMasterVolumeLevelScalar(f32::from(level.min(100)) / 100.0, std::ptr::null()).map_err(told) }
+        }
+        pub fn mute(&self, muted: bool) -> Res<()> {
+            unsafe { self.0.SetMute(muted, std::ptr::null()).map_err(told) }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod speaker {
+    use super::{Res, Volume};
+    pub struct Speaker;
+    pub fn with<T>(_: impl FnOnce(&Speaker) -> Res<T>) -> Res<T> {
         Err("Chưa chỉnh được âm lượng trên máy này".into())
     }
-    async fn set_volume(&self, _: u8) -> Res<()> {
-        Err("Chưa chỉnh được âm lượng trên máy này".into())
-    }
-    async fn set_muted(&self, _: bool) -> Res<()> {
-        Err("Chưa chỉnh được âm lượng trên máy này".into())
+    impl Speaker {
+        pub fn get(&self) -> Res<Volume> { unreachable!() }
+        pub fn set(&self, _: u8) -> Res<()> { unreachable!() }
+        pub fn mute(&self, _: bool) -> Res<()> { unreachable!() }
     }
 }

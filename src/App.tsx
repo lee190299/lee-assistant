@@ -20,6 +20,7 @@ export function App() {
   const [draft, setDraft] = useState("");
   const [copied, setCopied] = useState(false);
   const a = useAssistant(info?.settings.halfDuplex ?? false);
+  const hotkey = info?.platform === "macOS" ? "⌥⇧Space" : "Alt+Shift+Space";
   const standby = a.phase === "standby";
   const on = a.phase !== "off" && !standby;
   const wakeOn = !!info?.settings.wake;
@@ -167,7 +168,7 @@ export function App() {
         </button>
         <div className="status">
           <strong>{STATUS[a.phase]}</strong>
-          <small>{on ? "Esc hoặc bấm để dừng" : standby ? "Hoặc bấm, hoặc ⌥⇧Space" : info.hotkeyOk ? "Phím tắt ⌥⇧Space" : "Phím tắt ⌥⇧Space đang bị app khác dùng"}</small>
+          <small>{on ? "Esc hoặc bấm để dừng" : standby ? `Hoặc bấm, hoặc ${hotkey}` : info.hotkeyOk ? `Phím tắt ${hotkey}` : `Phím tắt ${hotkey} đang bị app khác dùng`}</small>
         </div>
         <form onSubmit={(e) => { e.preventDefault(); send(draft); }}>
           <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Hoặc gõ lệnh…" aria-label="Gõ lệnh" />

@@ -32,3 +32,6 @@ vieneu-tts = { path = "../../vendor/vieneu/crates/vieneu-tts", features = ["acce
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 vieneu-tts = { path = "../../vendor/vieneu/crates/vieneu-tts" }
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
